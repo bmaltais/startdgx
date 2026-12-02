@@ -1214,6 +1214,8 @@ for tool in ssh scp sftp rsync sudo tailscale git systemd-run systemctl ssh-copy
   cp "$tmp/demo-stub" "$tmp/demo-bin/$tool"; chmod +x "$tmp/demo-bin/$tool"
 done
 t0=2000000000 now=$t0
+# A real hosts.json of its own (each part has its own temp dir, so none exists yet), which demo mode must leave alone.
+mkdir -p "$XDG_CONFIG_HOME/startdgx"; echo '{"me@real-spark": {}}' >"$XDG_CONFIG_HOME/startdgx/hosts.json"
 real_hosts=$(cat "$XDG_CONFIG_HOME/startdgx/hosts.json")
 ds() { STARTDGX_DEMO=1 XDG_STATE_HOME=$tmp/state STARTDGX_DEMO_NOW=$now PATH=$tmp/demo-bin:$PATH "$here/bin/startdgx" "$@"; }
 # dj 'python condition' ARGS: runs ds ARGS and checks its JSON output, d.
@@ -1239,7 +1241,7 @@ ok $? "its Nemotron recipe has two variants at one context, as the engine's has"
 dj '{r["id"]: r for r in d}["nemotron-3.5-lightning-spark"]["user"] is True' list $g
 ok $? "and it has a recipe of yours"
 dj 'd["store"] is None' storage $a --json; ok $? "a demo machine without storage.json has no store"
-model_keys='["endpoint", "error", "expected_load_seconds", "expected_remove_seconds", "expected_stop_seconds", "fit_reason", "fits", "image", "name", "observed", "port", "ram_total_gib", "recipe", "result", "runtime", "shared", "since_ms", "sub_state", "unit", "vendor", "ctx", "retired"]'
+model_keys='["endpoint", "error", "expected_load_seconds", "expected_remove_seconds", "expected_stop_seconds", "fit_reason", "fits", "image", "name", "observed", "port", "ram_total_gib", "recipe", "result", "runtime", "shared", "since_ms", "sub_state", "unit", "vendor", "ctx", "retired", "start_needs_gib"]'
 dj 'sorted(d) == ["best", "last", "link", "models", "ram_available_gib", "ram_total_gib", "share_error"] and all(sorted(set(m) - {"live_ram_gib", "update", "updating", "update_progress"}) == sorted('"$model_keys"') for m in d["models"].values())' status $a
 ok $? "demo status has the engine's status and model row keys, and the host's available memory"
 dj 'd["models"]["'$qwen'"]["unit"] == "active" and d["models"]["'$abl'"]["fits"] is False and d["models"]["'$nem'"]["unit"] == "failed" and d["models"]["'$nem'"]["error"]' status $a

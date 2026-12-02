@@ -2176,6 +2176,16 @@ test("makeRoomPlan: nothing when the running models cannot cover the gap, or non
   assert.strictEqual(M.makeRoomPlan(none.models.t, none), null)
 })
 
+test("makeRoomPlan: what the start needs is the engine's start_needs_gib, before what it took when it last loaded", () => {
+  // The engine says 50 (the variant's peak), the last load took 40: with 25 free the gap is 25, so b (20) won't do and c (30) is it.
+  const st = hostWith(25, { t: blockedRow({ start_needs_gib: 50 }), b: { unit: "active", live_ram_gib: 20 }, c: { unit: "active", live_ram_gib: 30 } })
+  const plan = M.makeRoomPlan(st.models.t, st)
+  assert.deepStrictEqual(names(plan), ["c"])
+  assert.strictEqual(plan.need, 50)
+  const never = hostWith(25, { t: blockedRow({ start_needs_gib: 50, observed: null }), c: { unit: "active", live_ram_gib: 30 } })
+  assert.deepStrictEqual(names(M.makeRoomPlan(never.models.t, never)), ["c"], "a model that never ran has a plan once the engine says what it needs")
+})
+
 test("makeRoomPlan: only for a stopped model short of free memory", () => {
   const base = { a: { unit: "active", live_ram_gib: 30 } }
   const plan = (over, free) => { const st = hostWith(free === undefined ? 20 : free, Object.assign({ t: blockedRow(over) }, base)); return M.makeRoomPlan(st.models.t, st) }

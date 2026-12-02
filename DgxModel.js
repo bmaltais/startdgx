@@ -133,15 +133,22 @@ function startBlocked(entry) {
 // reason) can still start with `start --make-room`, which stops running models under its lock: the smallest single one that
 // covers the gap, else the largest ones until it is met, and nothing at all when they can't cover it (its make_room and
 // _pick_to_stop). This predicts that choice from the status, so the panel can say what will stop before it asks.
-// The status doesn't carry the variant's peak RAM (what the engine's start_needs_gib compares with MemAvailable); the
-// nearest figure it has is what the model took when it last loaded (`observed.ram_used_gib`), so the prediction (and "It
-// needs N GiB") rests on that, and there is none for a model that never ran. The engine, measuring real memory under its
+// What the start needs is the row's `start_needs_gib` (the engine's own start_needs_gib, what its check compares with
+// MemAvailable); an engine older than v0.21.0-dgx.1 doesn't say, and then what the model took when it last loaded
+// (`observed.ram_used_gib`) stands in, with no plan for a model that never ran. The engine, measuring real memory under its
 // lock, has the last word: the card says "will be stopped" of what is predicted.
 // { need, free, gap, stops: [{ id, name, gib, shared }] }, or null.
+function startNeedsGib(entry) {
+  if (!entry) return NaN
+  const said = Number(entry.start_needs_gib)
+  if (entry.start_needs_gib !== undefined && entry.start_needs_gib !== null && isFinite(said) && said > 0) return said
+  return entry.observed ? Number(entry.observed.ram_used_gib) : NaN
+}
+
 function makeRoomPlan(entry, status) {
   if (!entry || !status || !startBlocked(entry) || String(entry.fit_reason || "") !== "Not enough memory") return null
   const free = status.ram_available_gib
-  const need = entry.observed ? Number(entry.observed.ram_used_gib) : NaN
+  const need = startNeedsGib(entry)
   if (free === undefined || free === null || !isFinite(Number(free)) || !(need > 0)) return null
   const gap = need - Number(free)
   if (!(gap > 0)) return null
@@ -191,7 +198,7 @@ function startTip(entry, status, plan) {
   if (reason !== "Not enough memory") return reason
   // Only claim it when the status shows a shortfall that every running model together can't cover.
   const free = status ? status.ram_available_gib : undefined
-  const need = entry.observed ? Number(entry.observed.ram_used_gib) : NaN
+  const need = startNeedsGib(entry)
   if (free === undefined || free === null || !isFinite(Number(free)) || !(need > Number(free))) return reason
   const others = modelList(status).filter(function (e) { return (e.unit === "active" || e.unit === "activating") && e.recipe !== entry.recipe })
   return others.length > 0 ? "Not enough memory, even with every running model stopped" : reason
