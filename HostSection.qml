@@ -198,6 +198,7 @@ ColumnLayout {
       Layout.fillWidth: true
       Layout.leftMargin: Style.spacing.xxl
       entry: section.entryOf(modelData)
+      hostStatus: section.hostState ? section.hostState.status : null
       pending: section.pending[Model.modelKey(section.host, modelData)] || ""
       nowMs: section.nowMs
       away: section.away
@@ -207,7 +208,7 @@ ColumnLayout {
       onCurrentChanged: if (current) section.revealRequested(modelRow)
       onSelectRequested: section.selectRequested(Model.modelKey(section.host, modelRow.modelData))
       onToggleRequested: {
-        const action = Model.keyAction("s", { kind: "model", host: section.host, id: modelRow.modelData }, modelRow.entry, modelRow.pending)
+        const action = Model.keyAction("s", { kind: "model", host: section.host, id: modelRow.modelData }, modelRow.entry, modelRow.pending, false, false, "", modelRow.plan)
         section.selectRequested(Model.modelKey(section.host, modelRow.modelData))
         if (action) section.actionRequested(action)
       }

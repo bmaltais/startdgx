@@ -128,14 +128,84 @@ function startBlocked(entry) {
   return !!entry && (entry.unit === "inactive" || entry.unit === "failed") && entry.fits === false
 }
 
-// What the play/pause button does: "start", "stop", or null while it waits (stopping, removing, a setup, no room,
-// a stop or removal waiting its turn). A start waiting its turn can be taken back.
-function toggleAction(entry, pending) {
+// ---- make room -------------------------------------------------------------------------------------------
+// A stopped model the engine refuses for want of *free* memory (fit_reason "Not enough memory"; a static misfit has another
+// reason) can still start with `start --make-room`, which stops running models under its lock: the smallest single one that
+// covers the gap, else the largest ones until it is met, and nothing at all when they can't cover it (its make_room and
+// _pick_to_stop). This predicts that choice from the status, so the panel can say what will stop before it asks.
+// The status doesn't carry the variant's peak RAM (what the engine's start_needs_gib compares with MemAvailable); the
+// nearest figure it has is what the model took when it last loaded (`observed.ram_used_gib`), so the prediction (and "It
+// needs N GiB") rests on that, and there is none for a model that never ran. The engine, measuring real memory under its
+// lock, has the last word: the card says "will be stopped" of what is predicted.
+// { need, free, gap, stops: [{ id, name, gib, shared }] }, or null.
+function makeRoomPlan(entry, status) {
+  if (!entry || !status || !startBlocked(entry) || String(entry.fit_reason || "") !== "Not enough memory") return null
+  const free = status.ram_available_gib
+  const need = entry.observed ? Number(entry.observed.ram_used_gib) : NaN
+  if (free === undefined || free === null || !isFinite(Number(free)) || !(need > 0)) return null
+  const gap = need - Number(free)
+  if (!(gap > 0)) return null
+  const running = modelList(status).filter(function (e) {
+    return (e.unit === "active" || e.unit === "activating") && e.recipe !== entry.recipe && modelGib(e) > 0
+  }).map(function (e) { return { id: String(e.recipe), name: String(e.name || e.recipe), gib: modelGib(e), shared: !!e.shared } })
+  // Largest first: the order the engine's fallback takes them in.
+  running.sort(function (a, b) { return b.gib - a.gib })
+  let held = 0
+  for (let i = 0; i < running.length; i++) held += running[i].gib
+  if (held < gap) return null
+  let stops = []
+  for (let i = running.length - 1; i >= 0; i--) {
+    if (running[i].gib >= gap) { stops = [running[i]]; break }
+  }
+  if (stops.length === 0) {
+    let freed = 0
+    for (let i = 0; i < running.length && freed < gap; i++) { stops.push(running[i]); freed += running[i].gib }
+  }
+  return { need: need, free: Number(free), gap: gap, stops: stops }
+}
+
+function listNames(names) {
+  return names.length <= 1 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1]
+}
+
+function gibText(n) { return String(Math.round(n * 10) / 10) }
+
+// The make-room card's words: { title, need, stopping, shared (""), button, cancel }.
+function makeRoomWords(plan, entry) {
+  const name = String(entry.name || entry.recipe)
+  const shared = plan.stops.filter(function (s) { return s.shared }).map(function (s) { return s.name })
+  return {
+    title: "Start " + name + "?",
+    need: "It needs " + gibText(plan.need) + " GiB; " + gibText(plan.free) + " GiB " + (plan.free === 1 ? "is" : "are") + " free.",
+    stopping: "To make room, " + listNames(plan.stops.map(function (s) { return s.name })) + " will be stopped.",
+    shared: shared.length === 0 ? "" : listNames(shared) + (shared.length === 1 ? " is" : " are") + " shared on your tailnet; anyone using " + (shared.length === 1 ? "it" : "them") + " will lose " + (shared.length === 1 ? "it." : "them."),
+    button: "Stop and start",
+    cancel: "Cancel"
+  }
+}
+
+// The play button's tooltip on a model that can't start now: what it would do, or why not.
+function startTip(entry, status, plan) {
+  if (plan) return "Make room and start\u2026"
+  const reason = String(entry.fit_reason || "") || "Not enough memory"
+  if (reason !== "Not enough memory") return reason
+  // Only claim it when the status shows a shortfall that every running model together can't cover.
+  const free = status ? status.ram_available_gib : undefined
+  const need = entry.observed ? Number(entry.observed.ram_used_gib) : NaN
+  if (free === undefined || free === null || !isFinite(Number(free)) || !(need > Number(free))) return reason
+  const others = modelList(status).filter(function (e) { return (e.unit === "active" || e.unit === "activating") && e.recipe !== entry.recipe })
+  return others.length > 0 ? "Not enough memory, even with every running model stopped" : reason
+}
+
+// What the play/pause button does: "start", "stop", "startRoom" (a stopped model short of free memory that a make-room
+// plan covers; `plan` is makeRoomPlan's), or null while it waits (stopping, removing, a setup, no room, a stop or removal
+// waiting its turn). A start waiting its turn can be taken back.
+function toggleAction(entry, pending, plan) {
   const p = pendingOf(pending)
   if (p.queued) return p.kind === "start" ? "stop" : null
   const kind = modelState(entry, pending).kind
   if (kind === "running" || kind === "loading") return "stop"
-  if (startBlocked(entry)) return null
+  if (startBlocked(entry)) return plan && kind !== "removing" ? "startRoom" : null
   if (kind === "stopped" || (kind === "failed" && entry.unit !== "installing")) return "start"
   return null
 }
@@ -533,9 +603,9 @@ var ONCE_KEYS = ["enter", "s", "d", "delete", "f", "t"]
 
 // A key typed in the manager ("enter" for Return, "delete" for Delete). `row` is the one under the cursor (or null), `entry` its
 // model's status row, `pending` a start or stop already asked for, `away` whether its machine isn't answering (it
-// then has no Start, Stop or Logs), `repeat` whether this is the key's auto-repeat, and `sharing` its share's mark. A
+// then has no Start, Stop or Logs), `repeat` whether this is the key's auto-repeat, `sharing` its share's mark and `plan` its make-room plan (makeRoomPlan). A
 // model's row acts for its machine too. Forget, like Uninstall and Remove, opens a card that asks first.
-function keyAction(key, row, entry, pending, away, repeat, sharing) {
+function keyAction(key, row, entry, pending, away, repeat, sharing, plan) {
   const k = String(key).toLowerCase()
   if (repeat && ONCE_KEYS.indexOf(k) >= 0) return null
   if (k === "r") return { type: "refresh" }
@@ -557,7 +627,7 @@ function keyAction(key, row, entry, pending, away, repeat, sharing) {
     return share ? { type: share, host: row.host, id: row.id } : null
   }
   if ((k === "s" || k === "enter") && row.kind === "model" && entry) {
-    const action = toggleAction(entry, pending)
+    const action = toggleAction(entry, pending, plan)
     return action ? { type: action, host: row.host, id: row.id } : null
   }
   return null
@@ -669,7 +739,7 @@ function settle(done, answered) {
 function commandFor(host, action) {
   const id = keyModel(action.key).replace(/#share$/, "")
   switch (action.kind) {
-  case "start": return ["start", host, id, "--timeout", "900"]
+  case "start": return ["start", host, id].concat(action.makeRoom ? ["--make-room"] : [], ["--timeout", "900"])
   case "stop": return ["stop", host, id, "--timeout", "120"]
   // --yes only for a setup the person confirmed (a recipe of theirs): the engine refuses one without it.
   case "use": return ["use", "--detach", host, id].concat(action.yes ? ["--yes"] : [], ["--timeout", "120"])

@@ -22,6 +22,7 @@ ModelRow ModelRow.qml
 OriginIcon OriginIcon.qml
 Query Query.qml
 RecipeRunView RecipeRunView.qml
+MakeRoomView MakeRoomView.qml
 RemoveView RemoveView.qml
 RoundSwitch RoundSwitch.qml
 ScrollTrack ScrollTrack.qml

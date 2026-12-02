@@ -2135,3 +2135,106 @@ test("readableOn: the dimmest the foreground can be and still read, never dimmer
   // A foreground that can't reach the ratio at all (grey on grey) comes back as itself, the most it can do.
   assert.strictEqual(M.readableOn(rgb("#808080"), rgb("#7a7a7a"), 4.5, 0.55), "#808080")
 })
+
+// ---- make room: a start that stops running models -------------------------------------------------------
+const rid = (n) => "m" + n
+// A host's status: `free` GiB available, the models given as { id: row override }.
+const hostWith = (free, models) => {
+  const out = {}
+  for (const id in models) out[id] = row(Object.assign({ recipe: id, name: id.toUpperCase() }, models[id]))
+  return { models: out, ram_total_gib: 121.6, ram_available_gib: free }
+}
+const blockedRow = (over) => Object.assign({ unit: "inactive", fits: false, fit_reason: "Not enough memory", observed: { ram_used_gib: 40, load_seconds: 5, gpu_used_gib: 0 } }, over)
+const names = (plan) => plan.stops.map((s) => s.id)
+
+test("makeRoomPlan: the smallest single running model that covers the gap", () => {
+  // needs 40, 25 free: the gap is 15. a holds 10, b 20, c 30: b is the smallest that covers it.
+  const st = hostWith(25, { t: blockedRow(), a: { unit: "active", live_ram_gib: 10 }, b: { unit: "active", live_ram_gib: 20 }, c: { unit: "active", live_ram_gib: 30 } })
+  const plan = M.makeRoomPlan(st.models.t, st)
+  assert.deepStrictEqual(names(plan), ["b"])
+  assert.strictEqual(plan.need, 40)
+  assert.strictEqual(plan.free, 25)
+  assert.strictEqual(plan.stops[0].name, "B")
+  assert.strictEqual(plan.stops[0].gib, 20)
+})
+
+test("makeRoomPlan: with no single model enough, the largest first until the gap is met", () => {
+  // gap 45: c 30 then b 20 meets it (a is not needed).
+  const st = hostWith(0, { t: blockedRow({ observed: { ram_used_gib: 45 } }), a: { unit: "active", live_ram_gib: 10 }, b: { unit: "active", live_ram_gib: 20 }, c: { unit: "active", live_ram_gib: 30 } })
+  assert.deepStrictEqual(names(M.makeRoomPlan(st.models.t, st)), ["c", "b"])
+})
+
+test("makeRoomPlan: a running model counts by what it holds now, else what it took to load", () => {
+  const st = hostWith(25, { t: blockedRow(), a: { unit: "active", live_ram_gib: 12 }, b: { unit: "activating", observed: { ram_used_gib: 18 } } })
+  assert.deepStrictEqual(names(M.makeRoomPlan(st.models.t, st)), ["b"], "gap 15: b (18, loading, from what it took) is the smallest that covers it")
+})
+
+test("makeRoomPlan: nothing when the running models cannot cover the gap, or none runs", () => {
+  const st = hostWith(5, { t: blockedRow(), a: { unit: "active", live_ram_gib: 10 }, b: { unit: "active", live_ram_gib: 20 } })
+  assert.strictEqual(M.makeRoomPlan(st.models.t, st), null, "gap 35 against 30 held")
+  const none = hostWith(5, { t: blockedRow(), a: { unit: "inactive" } })
+  assert.strictEqual(M.makeRoomPlan(none.models.t, none), null)
+})
+
+test("makeRoomPlan: only for a stopped model short of free memory", () => {
+  const base = { a: { unit: "active", live_ram_gib: 30 } }
+  const plan = (over, free) => { const st = hostWith(free === undefined ? 20 : free, Object.assign({ t: blockedRow(over) }, base)); return M.makeRoomPlan(st.models.t, st) }
+  assert.notStrictEqual(plan({}), null)
+  assert.strictEqual(plan({ fit_reason: "needs 90 GiB RAM plus 8 GiB for the desktop, this machine has 64.0" }), null, "a static misfit")
+  assert.strictEqual(plan({ fits: true, fit_reason: "" }), null)
+  assert.strictEqual(plan({ unit: "active" }), null)
+  assert.notStrictEqual(plan({ unit: "failed" }), null, "a failed model is stopped too")
+  assert.strictEqual(plan({}, 60), null, "nothing is short")
+  assert.strictEqual(plan({ observed: null }), null, "the status doesn't say what it needs")
+  const st = hostWith(20, Object.assign({ t: blockedRow() }, base)); delete st.ram_available_gib
+  assert.strictEqual(M.makeRoomPlan(st.models.t, st), null, "the host's free memory is unknown")
+  assert.strictEqual(M.makeRoomPlan(null, null), null)
+})
+
+test("makeRoomPlan: says which stops are shared on the tailnet", () => {
+  const st = hostWith(10, { t: blockedRow(), a: { unit: "active", live_ram_gib: 40, shared: true }, b: { unit: "active", live_ram_gib: 80, shared: false } })
+  const plan = M.makeRoomPlan(st.models.t, st)
+  assert.deepStrictEqual(names(plan), ["a"])
+  assert.strictEqual(plan.stops[0].shared, true)
+})
+
+test("makeRoomWords: the card's lines", () => {
+  const st = hostWith(10, { t: blockedRow({ name: "Target" }), a: { unit: "active", live_ram_gib: 40, name: "Alpha", shared: true } })
+  const w = M.makeRoomWords(M.makeRoomPlan(st.models.t, st), st.models.t)
+  assert.strictEqual(w.title, "Start Target?")
+  assert.strictEqual(w.need, "It needs 40 GiB; 10 GiB are free.")
+  assert.strictEqual(w.stopping, "To make room, Alpha will be stopped.")
+  assert.strictEqual(w.shared, "Alpha is shared on your tailnet; anyone using it will lose it.")
+  assert.strictEqual(w.button, "Stop and start")
+  const two = hostWith(0, { t: blockedRow({ name: "Target", observed: { ram_used_gib: 45 } }), a: { unit: "active", live_ram_gib: 30, name: "Alpha" }, b: { unit: "active", live_ram_gib: 20, name: "Beta", shared: true } })
+  const w2 = M.makeRoomWords(M.makeRoomPlan(two.models.t, two), two.models.t)
+  assert.strictEqual(w2.stopping, "To make room, Alpha and Beta will be stopped.")
+  assert.strictEqual(w2.shared, "Beta is shared on your tailnet; anyone using it will lose it.")
+  const three = hostWith(0, { t: blockedRow({ name: "Target", observed: { ram_used_gib: 55 } }), a: { unit: "active", live_ram_gib: 30, name: "Alpha", shared: true }, b: { unit: "active", live_ram_gib: 20, name: "Beta", shared: true }, c: { unit: "active", live_ram_gib: 10, name: "Gamma" } })
+  const w3 = M.makeRoomWords(M.makeRoomPlan(three.models.t, three), three.models.t)
+  assert.strictEqual(w3.stopping, "To make room, Alpha, Beta and Gamma will be stopped.")
+  assert.strictEqual(w3.shared, "Alpha and Beta are shared on your tailnet; anyone using them will lose them.")
+})
+
+test("toggleAction, keyAction and the tooltip with a make-room plan", () => {
+  const st = hostWith(25, { t: blockedRow(), a: { unit: "active", live_ram_gib: 20 } })
+  const t = st.models.t
+  const plan = M.makeRoomPlan(t, st)
+  assert.strictEqual(M.toggleAction(t, "", plan), "startRoom")
+  assert.strictEqual(M.toggleAction(t, ""), null, "without a plan it stays blocked")
+  assert.deepStrictEqual(M.keyAction("s", { kind: "model", host: "h1", id: "t" }, t, "", false, false, "", plan), { type: "startRoom", host: "h1", id: "t" })
+  assert.strictEqual(M.keyAction("s", { kind: "model", host: "h1", id: "t" }, t, ""), null)
+  assert.strictEqual(M.startTip(t, st, plan), "Make room and start…")
+  assert.strictEqual(M.startTip(t, st, null), "Not enough memory, even with every running model stopped")
+  const idle = hostWith(5, { t: blockedRow() })
+  assert.strictEqual(M.startTip(idle.models.t, idle, null), "Not enough memory", "nothing runs: the old reason")
+  const enough = hostWith(60, { t: blockedRow(), a: { unit: "active", live_ram_gib: 20 } })
+  assert.strictEqual(M.startTip(enough.models.t, enough, null), "Not enough memory", "when the status doesn't show a shortfall, it doesn't claim one")
+  const far = hostWith(5, { t: blockedRow({ fit_reason: "Not enough memory" }), a: { unit: "active", live_ram_gib: 10 } })
+  assert.strictEqual(M.startTip(far.models.t, far, null), "Not enough memory, even with every running model stopped")
+})
+
+test("commandFor: a make-room start", () => {
+  const a = { op: 1, key: "me@h1/a", kind: "start", shows: "start", makeRoom: true }
+  assert.deepStrictEqual(M.commandFor("me@h1", a), ["start", "me@h1", "a", "--make-room", "--timeout", "900"])
+})

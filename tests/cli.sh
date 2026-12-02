@@ -270,6 +270,9 @@ settag 'not a tag'; st '"engine_update" not in d'; ok $? "and nothing for a tag 
 rm -f "$FAKE_MANIFEST"
 s start me@dgx qwen3.8-27b-tensorfold >/dev/null; ok $? "start runs on the host"
 tail -1 "$FAKE_LOG" | grep -q 'omarchy-local-ai start qwen3.8-27b-tensorfold'; ok $? "start sends the recipe to the engine"
+tail -1 "$FAKE_LOG" | grep -q -- '--make-room'; ok $((!$?)) "and no --make-room unless asked"
+s start me@dgx qwen3.8-27b-tensorfold --make-room >/dev/null; ok $? "start --make-room runs on the host"
+tail -1 "$FAKE_LOG" | grep -q 'omarchy-local-ai start qwen3.8-27b-tensorfold --make-room'; ok $? "and passes --make-room to the engine"
 s stop me@dgx >/dev/null; tail -1 "$FAKE_LOG" | grep -q 'omarchy-local-ai stop$'; ok $? "stop without a model stops every one"
 s delete me@dgx qwen3.8-27b-tensorfold >/dev/null; tail -3 "$FAKE_LOG" | grep -q 'remove qwen3.8-27b-tensorfold'; ok $? "delete maps to the engine's remove"
 s share me@dgx qwen3.8-27b-tensorfold >/dev/null; tail -1 "$FAKE_LOG" | grep -q 'omarchy-local-ai share qwen3.8-27b-tensorfold$'; ok $? "share sends the recipe to the engine's share"
@@ -1282,6 +1285,18 @@ out=$(ds share $a $flash 2>&1); same "$out" "Error: $flash isn't set up. Run: om
 out=$(ds start $a $abl 2>&1); ok $((!$?)) "demo start refuses a model that doesn't fit"
 echo "$out" | grep -q '^Error: Not enough memory'; ok $? "and says why"
 out=$(ds start $a $flash 2>&1); same "$out" "Error: $flash isn't set up. Run: omarchy models use $flash"; ok $? "demo start refuses a model that isn't set up"
+
+# --make-room: gx10-demo's Flash Next needs 88.4 GiB with 79.7 free, and only Abliterated (22.3 held) runs: it covers the gap.
+# Its own state, so the machine the later cases use keeps its models.
+dsr() { STARTDGX_DEMO=1 XDG_STATE_HOME=$tmp/state-room STARTDGX_DEMO_NOW=$now PATH=$tmp/demo-bin:$PATH "$here/bin/startdgx" "$@"; }
+out=$(dsr start $g $flash 2>&1); ok $((!$?)) "demo start refuses a model short of free memory without --make-room"
+dsr status $g | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(not (d['models']['$abl']['unit'] == 'active'))"; ok $? "and stops nothing"
+out=$(dsr start $g $flash --make-room 2>&1); ok $? "demo start --make-room succeeds"
+same "$out" "Stopping $abl to make room
+Started $flash at http://127.0.0.1:11437/v1"; ok $? "and says which model it stopped, as the engine does"
+dsr status $g | python3 -c "import json,sys; d=json.load(sys.stdin); m=d['models']; sys.exit(not (m['$abl']['unit'] == 'deactivating' and m['$flash']['unit'] == 'activating' and m['$qwen']['unit'] == 'inactive'))"; ok $? "the predicted model stops, the one asked for loads, and no other changes"
+out=$(dsr start $a $abl --make-room 2>&1); ok $? "demo start --make-room on a model with room stops nothing and starts it"
+echo "$out" | grep -q "^Stopping"; ok $((!$?)) "and says nothing was stopped"
 
 out=$(ds use --detach $a $flash); ok $? "demo use --detach succeeds"
 same "$(echo "$out" | wc -l)" 1 && echo "$out" | grep -q "^Setting up $flash in the background"; ok $? "and prints one line"
