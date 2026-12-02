@@ -1677,7 +1677,7 @@ dtf '[r["id"] for r in d["recipes"]] == ["lfm2.5-24b-a2b", "qwen3.6-35b-a3b", "o
 ok $? "tensorfold list: the entries with a Spark deployment, in order (a Mac-only entry is left out)"
 dtf '{r["id"]: r["draftable"] for r in d["recipes"]} == {"lfm2.5-24b-a2b": True, "qwen3.6-35b-a3b": True, "odd-link": False, "mia-27b": False, "too-new": False, "exl3-model": False} and d["recipes"][2]["repo"] is None' list --json
 ok $? "an MLX 4-bit or NVFP4 entry with a pinned Hugging Face commit can be drafted (an MTP drafter is left out), and the others can't"
-dtf '[r["reason"] for r in d["recipes"][2:]] == ["no pinned Hugging Face checkpoint", "needs Mia Lab'"'"'s own TensorFold image, which the engine doesn'"'"'t run", "needs TensorFold 9.0.0; the engine runs 1.3.6", "EXL3 4-bit doesn'"'"'t run on the engine'"'"'s TensorFold 1.3.6"]' list --json
+dtf '[r["reason"] for r in d["recipes"][2:]] == ["no pinned Hugging Face checkpoint", "needs Mia Lab'"'"'s own TensorFold image, which the engine doesn'"'"'t run", "needs TensorFold 9.0.0; the engine runs 1.3.8", "EXL3 4-bit doesn'"'"'t run on the engine'"'"'s TensorFold 1.3.8"]' list --json
 ok $? "each says why: no checkpoint, an image of its maker's own, a newer TensorFold, a format the engine's TensorFold doesn't serve"
 dtf 'd["recipes"][0]["estimate_gb"] == 24 and d["recipes"][2]["estimate_gb"] is None' list --json
 ok $? "the catalog's estimate is carried as an estimate, and a missing one stays missing"

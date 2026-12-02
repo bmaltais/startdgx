@@ -32,7 +32,7 @@ import urllib.request
 
 ENGINE = "~/.local/share/omarchy-local-ai/omarchy-local-ai"
 ENGINE_REPO = "https://github.com/bmaltais/omarchy-local-ai"
-ENGINE_TAG = "v0.18.0-dgx.1"
+ENGINE_TAG = "v0.21.0-dgx.1"
 SERVE_ENABLE_URL = "https://login.tailscale.com/f/serve"
 # No colon, which rsync would read in its destination as host:path, or as a daemon in host::module.
 TARGET_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.@-]*$")
@@ -2482,7 +2482,7 @@ TF_DEVICE = "dgx-spark"
 TF_MAX_BYTES = 8 * 2**20
 TF_CHECKPOINT_RE = re.compile(r"^https://huggingface\.co/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/tree/([0-9a-f]{40})$")
 # The TensorFold release the pinned engine's `tensorfold` runtime runs (runtimes/tensorfold.toml at ENGINE_TAG): move it with ENGINE_TAG.
-TF_RUNTIME = "1.3.6"
+TF_RUNTIME = "1.3.8"
 # The checkpoint formats that runtime serves on a Spark as stored, with the template's files and no patches. An entry's other words
 # (MTP, DFlash2) name a drafter, which a draft leaves out: the model runs without it.
 TF_FORMATS = ("MLX 4-bit", "NVFP4")
