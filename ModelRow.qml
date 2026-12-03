@@ -31,10 +31,13 @@ Rectangle {
 
   readonly property var modelState: Model.modelState(row.entry, row.pending)
   readonly property string kind: row.modelState.kind
-  readonly property string toggle: Model.toggleAction(row.entry, row.pending) || ""   // "start", "stop" or "" (none)
+  property var hostStatus: null      // the machine's status: what a make-room start would stop is read from it
+  // The running models a start would stop to make room (DgxModel.makeRoomPlan), or null.
+  readonly property var plan: row.away ? null : Model.makeRoomPlan(row.entry, row.hostStatus)
+  readonly property string toggle: Model.toggleAction(row.entry, row.pending, row.plan) || ""   // "start", "stop", "startRoom" or "" (none)
   // An update the machine's catalog has for it (nothing while it updates, is set up or removed): a link beside the name.
   readonly property var updateOffer: row.away ? null : Model.updateOffer(row.entry, row.pending)
-  readonly property bool blocked: Model.startBlocked(row.entry)
+  readonly property bool blocked: Model.startBlocked(row.entry) && row.toggle !== "startRoom"
   readonly property string removal: Model.removeAction(row.entry, row.pending) || ""   // "remove", "cancel" or "" (none)
   readonly property var bar: Model.meter(row.entry, row.nowMs, row.pending)
   // What it is doing, its context and memory, where its files are (only a host with a store says) and Shared.
@@ -327,7 +330,8 @@ Rectangle {
         visible: !row.away
         enabled: row.toggle !== "" || row.blocked
         iconText: row.toggle === "stop" ? "\udb80\udfe4" : "\udb81\udc0a"
-        tooltipText: row.blocked ? String(row.entry.fit_reason || "") || "Not enough memory"
+        tooltipText: row.blocked ? Model.startTip(row.entry, row.hostStatus, null)
+          : row.toggle === "startRoom" ? Model.startTip(row.entry, row.hostStatus, row.plan) + "  (s)"
           : row.toggle === "stop" ? "Stop  (s)" : row.toggle === "start" ? "Start  (s)" : ""
         foreground: row.blocked ? Tones.muted : Color.foreground
         opacity: !enabled ? 0 : row.blocked ? 0.5 : 1

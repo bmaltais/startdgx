@@ -32,7 +32,7 @@ import urllib.request
 
 ENGINE = "~/.local/share/omarchy-local-ai/omarchy-local-ai"
 ENGINE_REPO = "https://github.com/bmaltais/omarchy-local-ai"
-ENGINE_TAG = "v0.18.0-dgx.1"
+ENGINE_TAG = "v0.21.0-dgx.1"
 SERVE_ENABLE_URL = "https://login.tailscale.com/f/serve"
 # No colon, which rsync would read in its destination as host:path, or as a daemon in host::module.
 TARGET_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.@-]*$")
@@ -498,7 +498,10 @@ def cmd_start(args):
   host, rid = target(args.host), recipe(args.model)
   # Weights on a model store whose disk is gone are a folder link to nothing: the engine would fail on its mount.
   storage_run(host, args, "mounted", rid)
-  sys.stdout.write(ssh(host, "start", rid, timeout=args.timeout).stdout)
+  # --make-room is the engine's: under its lock it stops the running models a start needs the memory of (the smallest
+  # one that covers the gap, else the largest first), and stops nothing when they can't cover it. Sent only when the
+  # person confirmed it (the panel's card names the models that will stop).
+  sys.stdout.write(ssh(host, "start", rid, *(["--make-room"] if args.make_room else []), timeout=args.timeout).stdout)
 
 
 def cmd_stop(args):
@@ -2482,7 +2485,7 @@ TF_DEVICE = "dgx-spark"
 TF_MAX_BYTES = 8 * 2**20
 TF_CHECKPOINT_RE = re.compile(r"^https://huggingface\.co/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/tree/([0-9a-f]{40})$")
 # The TensorFold release the pinned engine's `tensorfold` runtime runs (runtimes/tensorfold.toml at ENGINE_TAG): move it with ENGINE_TAG.
-TF_RUNTIME = "1.3.6"
+TF_RUNTIME = "1.3.8"
 # The checkpoint formats that runtime serves on a Spark as stored, with the template's files and no patches. An entry's other words
 # (MTP, DFlash2) name a drafter, which a draft leaves out: the model runs without it.
 TF_FORMATS = ("MLX 4-bit", "NVFP4")
@@ -2983,15 +2986,27 @@ def public(row):
   return {key: value for key, value in row.items() if not key.startswith("_")}
 
 
+def demo_free_gib(machine):
+  """The demo machine's free memory: what is left of its total after its running models, its managed ComfyUI and the 14 GiB
+  something else holds (a model loaded through ComfyUI, say), so the bar shows it."""
+  status, comfyui = machine["status"], machine.get("comfyui", {}).get("installs", [])
+  held = sum((row.get("_observed") or row.get("observed") or {}).get("ram_used_gib") or 0
+             for row in status["models"].values() if row["unit"] in ("active", "activating"))
+  held += sum(DEMO_COMFYUI_GIB for i in comfyui if i["managed"] and i.get("state") == "up")
+  return round(max(0.0, status["ram_total_gib"] - held - 14), 1)
+
+
+def demo_live_gib(row):
+  """What a running demo model holds now: a share of what it took to load, as a model that has settled."""
+  held = (row.get("observed") or {}).get("ram_used_gib") or 0
+  return round(held * 0.8, 1) if row["unit"] == "active" else held
+
+
 def demo_status(args):
   with demo_state() as state:
     machine = demo_host(state, args.host)
     status, comfyui = machine["status"], machine.get("comfyui", {}).get("installs", [])
-  # The demo machine has something else holding 14 GiB (a model loaded through ComfyUI, say), so the bar shows it.
-  held = sum((row.get("_observed") or row.get("observed") or {}).get("ram_used_gib") or 0
-             for row in status["models"].values() if row["unit"] in ("active", "activating"))
-  held += sum(DEMO_COMFYUI_GIB for i in comfyui if i["managed"] and i.get("state") == "up")
-  available = round(max(0.0, status["ram_total_gib"] - held - 14), 1)
+  available = demo_free_gib(machine)
   running = [{"path": i["path"], "rss_mib": DEMO_COMFYUI_GIB * 1024, "port": 8188, "bind": "0.0.0.0"} for i in comfyui if i["managed"] and i.get("state") == "up"]
   # What a running model holds now (the engine's memory --json): a share of what it took to load, as a model that has settled.
   status_rows = status["models"]
@@ -3000,6 +3015,8 @@ def demo_status(args):
     row = public(row)
     held = (row.get("observed") or {}).get("ram_used_gib")
     row = {**row, **demo_update_fields(status_rows[row["recipe"]], demo_now_ms())}
+    # The engine says what a start needs on a set-up model's row, not on a setup's.
+    row = row if row["unit"] == "installing" else {"start_needs_gib": demo_needs_gib(row), **row}
     return {**row, "live_ram_gib": round(held * 0.8, 1)} if row["unit"] == "active" and held else row
   print(json.dumps({**status, "ram_available_gib": available, **({"comfyui": running} if running else {}),
                     "models": {rid: shown(row) for rid, row in status["models"].items()}}, indent=2))
@@ -3022,17 +3039,52 @@ def demo_set_up(models, rid):
 
 def demo_start(args):
   with demo_state(write=True) as state:
-    status = demo_host(state, args.host)["status"]
+    machine = demo_host(state, args.host)
+    status = machine["status"]
     row = demo_set_up(status["models"], args.model)
     if row["unit"] in ("deactivating", "removing"):
       raise Error(f"{args.model} is {'stopping' if row['unit'] == 'deactivating' else 'being removed'}")
     if row["unit"] not in ("active", "activating"):
-      if row["fits"] is False:
+      if row["fits"] is False and getattr(args, "make_room", False):
+        demo_make_room(machine, row)
+        row.update(fits=True, fit_reason="")
+      elif row["fits"] is False:
         raise Error(f"Not enough memory to start model {args.model}: stop another model first")
       row.update(unit="activating", sub_state="start", result="success", error="", since_ms=demo_now_ms())
     status["last"] = args.model
   demo_wait_loaded(args)
   print(f"Started {args.model} at {row['endpoint']}")
+
+
+def demo_needs_gib(row):
+  """What a demo model's start needs, as the engine's status says (start_needs_gib): a fixture's own figure, else what it took
+  when it last loaded."""
+  return row.get("start_needs_gib") or (row.get("observed") or {}).get("ram_used_gib") or 0
+
+
+def demo_make_room(machine, row):
+  """The engine's make_room on a demo machine: the gap is what the start needs (demo_needs_gib) less the free memory; it stops the smallest single running model that covers it, else the largest first, saying
+  "Stopping ID to make room" for each, and when they can't cover it stops nothing and fails as the engine's start does."""
+  models = machine["status"]["models"]
+  need = demo_needs_gib(row)
+  gap = need - demo_free_gib(machine)
+  if gap <= 0:
+    return
+  held = sorted(((rid, demo_live_gib(r)) for rid, r in models.items()
+                 if r["unit"] in ("active", "activating") and r is not row and demo_live_gib(r) > 0), key=lambda item: -item[1])
+  if sum(size for _, size in held) < gap:
+    raise Error(f"Not enough free memory to start {row['recipe']}: it needs {need:g} GiB and stopping every running model would not free enough")
+  chosen = next(([rid] for rid, size in reversed(held) if size >= gap), None)
+  if chosen is None:
+    chosen, freed = [], 0.0
+    for rid, size in held:
+      chosen.append(rid)
+      freed += size
+      if freed >= gap:
+        break
+  for rid in chosen:
+    print(f"Stopping {rid} to make room")
+    models[rid].update(unit="deactivating", sub_state="stop-sigterm", since_ms=demo_now_ms())
 
 
 def demo_wait_loaded(args):
@@ -4962,7 +5014,8 @@ def build_parser():
   add("status", cmd_status)
   add("list", cmd_list)
   # start returns once the model has loaded, which can take minutes.
-  add("start", cmd_start, model=True, timeout=600)
+  st = add("start", cmd_start, model=True, timeout=600)
+  st.add_argument("--make-room", action="store_true", help="stop running models if needed to free the memory the start needs (the engine's choice: the smallest one that covers it, else the largest first)")
   add("stop", cmd_stop, optional_model=True)
   sh = add("share", cmd_share, model=True, timeout=120, description="Share a model with the other machines on the host's tailnet "
            "(the engine publishes it with tailscale serve), or stop with --off.")

@@ -1,7 +1,7 @@
 // StartDGX: DGX Spark machines and their models, from the Omarchy shell. This file owns the window, the
 // cards over it, the IPC entry points and the bar icon's status; DgxService.qml owns the machines and every
 // call to bin/startdgx; ManagerView.qml, AddMachineView.qml, UninstallView.qml, ForgetView.qml, AddModelView.qml,
-// AddRecipeView.qml, RecipeRunView.qml, RemoveView.qml and SettingsCard.qml draw what is in it.
+// AddRecipeView.qml, RecipeRunView.qml, MakeRoomView.qml, RemoveView.qml and SettingsCard.qml draw what is in it.
 //
 //   omarchy-shell io.github.bmaltais.startdgx open               toggle the manager
 //   omarchy-shell io.github.bmaltais.startdgx addMachine         the manager with its Add machine card
@@ -38,7 +38,7 @@ Item {
   // ---- what the window shows ----------------------------------------------
   property bool shown: false
   // A card floats over the manager: "add" (Add machine), "uninstall", "forget", "hostSettings" (one machine's), "appSettings" (the plugin's own: its version and update), "modelSettings", "addModel" (a
-  // machine's model picker, Add recipe or Find card), "remove" or "recipeRun" (one model's or recipe's), or "" for none.
+  // machine's model picker, Add recipe or Find card), "remove", "makeRoom" or "recipeRun" (one model's or recipe's), or "" for none.
   property string card: ""
   // The path the Add recipe card opens with (IPC addRecipe's second argument).
   property string cardPath: ""
@@ -242,6 +242,13 @@ Item {
     root.card = "remove"
     core.planRemove(host, id)
   }
+  function showMakeRoom(host, id) {
+    if (!core.makeRoomPlan(host, id)) return
+    root.ensureManager()
+    root.cardHost = host
+    root.cardModel = id
+    root.card = "makeRoom"
+  }
   // Set up a recipe from the picker: the card closes and the cursor goes to the new row, which shows at once.
   function setUp(host, r, yes) {
     core.use(host, r, yes)
@@ -305,6 +312,8 @@ Item {
     case "measureRecipe": root.showRecipeRun("measure", action.host, action.recipe, action.ctx); break
     case "measureNow": core.measureRecipe(action.host, action.recipe.id, action.ctx); root.closeCard(); break
     case "confirmRecipe": core.confirmRecipe(action.host, action.id); break
+    case "startRoom": root.showMakeRoom(action.host, action.id); break
+    case "startRoomNow": core.startRoom(action.host, action.id); root.closeCard(); break
     case "removeModel": root.showRemove(action.host, action.id); break
     case "removeNow": core.remove(action.host, action.id); root.closeCard(); break
     }
@@ -479,7 +488,7 @@ Item {
         anchors.fill: parent
         active: root.card !== ""
         sourceComponent: root.card === "uninstall" ? uninstallCard : root.card === "forget" ? forgetCard : root.card === "appSettings" || root.card === "hostSettings" || root.card === "modelSettings" || root.card === "recipeSettings" || root.card === "comfySettings" ? settingsCard
-          : root.card === "addModel" ? addModelCard : root.card === "remove" ? removeCard
+          : root.card === "addModel" ? addModelCard : root.card === "remove" ? removeCard : root.card === "makeRoom" ? makeRoomCard
           : root.card === "recipe" ? recipeCard : root.card === "recipeRun" ? recipeRunCard : root.card === "findComfy" ? findComfyCard : root.card === "comfyForget" ? comfyForgetCard : root.card === "installComfy" ? installComfyCard : addCard
         onLoaded: (cardLoader.item as Item).forceActiveFocus()
       }
@@ -493,6 +502,7 @@ Item {
       Component { id: comfyForgetCard; ComfyForgetView { svc: cardLoader.owner; host: cardLoader.owner.cardHost; path: cardLoader.owner.cardModel } }
       Component { id: findComfyCard; FindComfyView { svc: cardLoader.owner; host: cardLoader.owner.cardHost } }
       Component { id: recipeRunCard; RecipeRunView { svc: cardLoader.owner; host: cardLoader.owner.cardHost; mode: cardLoader.owner.cardMode; recipe: cardLoader.owner.cardRecipe; ctx: cardLoader.owner.cardCtx } }
+      Component { id: makeRoomCard; MakeRoomView { svc: cardLoader.owner; host: cardLoader.owner.cardHost; model: cardLoader.owner.cardModel } }
       Component { id: removeCard; RemoveView { svc: cardLoader.owner; host: cardLoader.owner.cardHost; model: cardLoader.owner.cardModel } }
 
       Button {

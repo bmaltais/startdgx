@@ -270,6 +270,9 @@ settag 'not a tag'; st '"engine_update" not in d'; ok $? "and nothing for a tag 
 rm -f "$FAKE_MANIFEST"
 s start me@dgx qwen3.8-27b-tensorfold >/dev/null; ok $? "start runs on the host"
 tail -1 "$FAKE_LOG" | grep -q 'omarchy-local-ai start qwen3.8-27b-tensorfold'; ok $? "start sends the recipe to the engine"
+tail -1 "$FAKE_LOG" | grep -q -- '--make-room'; ok $((!$?)) "and no --make-room unless asked"
+s start me@dgx qwen3.8-27b-tensorfold --make-room >/dev/null; ok $? "start --make-room runs on the host"
+tail -1 "$FAKE_LOG" | grep -q 'omarchy-local-ai start qwen3.8-27b-tensorfold --make-room'; ok $? "and passes --make-room to the engine"
 s stop me@dgx >/dev/null; tail -1 "$FAKE_LOG" | grep -q 'omarchy-local-ai stop$'; ok $? "stop without a model stops every one"
 s delete me@dgx qwen3.8-27b-tensorfold >/dev/null; tail -3 "$FAKE_LOG" | grep -q 'remove qwen3.8-27b-tensorfold'; ok $? "delete maps to the engine's remove"
 s share me@dgx qwen3.8-27b-tensorfold >/dev/null; tail -1 "$FAKE_LOG" | grep -q 'omarchy-local-ai share qwen3.8-27b-tensorfold$'; ok $? "share sends the recipe to the engine's share"
@@ -1211,6 +1214,8 @@ for tool in ssh scp sftp rsync sudo tailscale git systemd-run systemctl ssh-copy
   cp "$tmp/demo-stub" "$tmp/demo-bin/$tool"; chmod +x "$tmp/demo-bin/$tool"
 done
 t0=2000000000 now=$t0
+# A real hosts.json of its own (each part has its own temp dir, so none exists yet), which demo mode must leave alone.
+mkdir -p "$XDG_CONFIG_HOME/startdgx"; echo '{"me@real-spark": {}}' >"$XDG_CONFIG_HOME/startdgx/hosts.json"
 real_hosts=$(cat "$XDG_CONFIG_HOME/startdgx/hosts.json")
 ds() { STARTDGX_DEMO=1 XDG_STATE_HOME=$tmp/state STARTDGX_DEMO_NOW=$now PATH=$tmp/demo-bin:$PATH "$here/bin/startdgx" "$@"; }
 # dj 'python condition' ARGS: runs ds ARGS and checks its JSON output, d.
@@ -1236,7 +1241,7 @@ ok $? "its Nemotron recipe has two variants at one context, as the engine's has"
 dj '{r["id"]: r for r in d}["nemotron-3.5-lightning-spark"]["user"] is True' list $g
 ok $? "and it has a recipe of yours"
 dj 'd["store"] is None' storage $a --json; ok $? "a demo machine without storage.json has no store"
-model_keys='["endpoint", "error", "expected_load_seconds", "expected_remove_seconds", "expected_stop_seconds", "fit_reason", "fits", "image", "name", "observed", "port", "ram_total_gib", "recipe", "result", "runtime", "shared", "since_ms", "sub_state", "unit", "vendor", "ctx", "retired"]'
+model_keys='["endpoint", "error", "expected_load_seconds", "expected_remove_seconds", "expected_stop_seconds", "fit_reason", "fits", "image", "name", "observed", "port", "ram_total_gib", "recipe", "result", "runtime", "shared", "since_ms", "sub_state", "unit", "vendor", "ctx", "retired", "start_needs_gib"]'
 dj 'sorted(d) == ["best", "last", "link", "models", "ram_available_gib", "ram_total_gib", "share_error"] and all(sorted(set(m) - {"live_ram_gib", "update", "updating", "update_progress"}) == sorted('"$model_keys"') for m in d["models"].values())' status $a
 ok $? "demo status has the engine's status and model row keys, and the host's available memory"
 dj 'd["models"]["'$qwen'"]["unit"] == "active" and d["models"]["'$abl'"]["fits"] is False and d["models"]["'$nem'"]["unit"] == "failed" and d["models"]["'$nem'"]["error"]' status $a
@@ -1282,6 +1287,18 @@ out=$(ds share $a $flash 2>&1); same "$out" "Error: $flash isn't set up. Run: om
 out=$(ds start $a $abl 2>&1); ok $((!$?)) "demo start refuses a model that doesn't fit"
 echo "$out" | grep -q '^Error: Not enough memory'; ok $? "and says why"
 out=$(ds start $a $flash 2>&1); same "$out" "Error: $flash isn't set up. Run: omarchy models use $flash"; ok $? "demo start refuses a model that isn't set up"
+
+# --make-room: gx10-demo's Flash Next needs 88.4 GiB with 79.7 free, and only Abliterated (22.3 held) runs: it covers the gap.
+# Its own state, so the machine the later cases use keeps its models.
+dsr() { STARTDGX_DEMO=1 XDG_STATE_HOME=$tmp/state-room STARTDGX_DEMO_NOW=$now PATH=$tmp/demo-bin:$PATH "$here/bin/startdgx" "$@"; }
+out=$(dsr start $g $flash 2>&1); ok $((!$?)) "demo start refuses a model short of free memory without --make-room"
+dsr status $g | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(not (d['models']['$abl']['unit'] == 'active'))"; ok $? "and stops nothing"
+out=$(dsr start $g $flash --make-room 2>&1); ok $? "demo start --make-room succeeds"
+same "$out" "Stopping $abl to make room
+Started $flash at http://127.0.0.1:11437/v1"; ok $? "and says which model it stopped, as the engine does"
+dsr status $g | python3 -c "import json,sys; d=json.load(sys.stdin); m=d['models']; sys.exit(not (m['$abl']['unit'] == 'deactivating' and m['$flash']['unit'] == 'activating' and m['$qwen']['unit'] == 'inactive'))"; ok $? "the predicted model stops, the one asked for loads, and no other changes"
+out=$(dsr start $a $abl --make-room 2>&1); ok $? "demo start --make-room on a model with room stops nothing and starts it"
+echo "$out" | grep -q "^Stopping"; ok $((!$?)) "and says nothing was stopped"
 
 out=$(ds use --detach $a $flash); ok $? "demo use --detach succeeds"
 same "$(echo "$out" | wc -l)" 1 && echo "$out" | grep -q "^Setting up $flash in the background"; ok $? "and prints one line"
@@ -1677,7 +1694,7 @@ dtf '[r["id"] for r in d["recipes"]] == ["lfm2.5-24b-a2b", "qwen3.6-35b-a3b", "o
 ok $? "tensorfold list: the entries with a Spark deployment, in order (a Mac-only entry is left out)"
 dtf '{r["id"]: r["draftable"] for r in d["recipes"]} == {"lfm2.5-24b-a2b": True, "qwen3.6-35b-a3b": True, "odd-link": False, "mia-27b": False, "too-new": False, "exl3-model": False} and d["recipes"][2]["repo"] is None' list --json
 ok $? "an MLX 4-bit or NVFP4 entry with a pinned Hugging Face commit can be drafted (an MTP drafter is left out), and the others can't"
-dtf '[r["reason"] for r in d["recipes"][2:]] == ["no pinned Hugging Face checkpoint", "needs Mia Lab'"'"'s own TensorFold image, which the engine doesn'"'"'t run", "needs TensorFold 9.0.0; the engine runs 1.3.6", "EXL3 4-bit doesn'"'"'t run on the engine'"'"'s TensorFold 1.3.6"]' list --json
+dtf '[r["reason"] for r in d["recipes"][2:]] == ["no pinned Hugging Face checkpoint", "needs Mia Lab'"'"'s own TensorFold image, which the engine doesn'"'"'t run", "needs TensorFold 9.0.0; the engine runs 1.3.8", "EXL3 4-bit doesn'"'"'t run on the engine'"'"'s TensorFold 1.3.8"]' list --json
 ok $? "each says why: no checkpoint, an image of its maker's own, a newer TensorFold, a format the engine's TensorFold doesn't serve"
 dtf 'd["recipes"][0]["estimate_gb"] == 24 and d["recipes"][2]["estimate_gb"] is None' list --json
 ok $? "the catalog's estimate is carried as an estimate, and a missing one stays missing"

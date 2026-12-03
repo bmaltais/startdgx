@@ -439,6 +439,16 @@ Item {
   // anything else, so a Stop never waits for a load. Its row shows the click once the command runs, and says it is
   // queued until then; the machine's next answer after the command replaces it.
   function start(host, id) { service.act(host, "start", id) }
+  // A start that stops the running models it needs the memory of (`start --make-room`), after the card that named them.
+  function startRoom(host, id) {
+    const p = service.poller(host)
+    if (p) p.run("start", id, service.entry(host, id), { makeRoom: true })
+  }
+  // What a start of this model would stop to make room (DgxModel.makeRoomPlan), or null.
+  function makeRoomPlan(host, id) {
+    const hs = service.shownState[host]
+    return hs && hs.status ? Model.makeRoomPlan(service.entry(host, id), hs.status) : null
+  }
   function stop(host, id) { service.act(host, "stop", id) }
   // Shares a model with the host's tailnet, or stops ("share" or "unshare"): a command of its own, with its own mark
   // (DgxModel.shareKey), so the row keeps showing what the model does.
