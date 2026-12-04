@@ -19,6 +19,10 @@ ColumnLayout {
   property string cursorKey: ""       // the row under the keyboard cursor: "host", "host/model", "host#add", "host#comfy/path", "host#comfyinstall" or "host#comfyfind"
   property var storage: null          // `startdgx storage` (DgxModel.parseStorage), or null until read
   property bool needsSetup: false     // a setup failed for want of the machine's one-time root setup: offer Install…
+  property var selfInfo: null         // the plugin's own update (DgxModel.parseSelfUpdate), or null until looked
+  property bool selfBusy: false       // a look or an update of the plugin runs
+  property bool selfUpdating: false   // the update itself runs
+  property string selfFailure: ""     // why the update asked for here failed
   property var comfyJobs: ({})        // "host#comfy/path" -> the job last read for that install (`comfyui job`)
   property var comfy: []              // the managed ComfyUI installs `startdgx comfyui list` last said ([] while unread or none)
 
@@ -29,6 +33,8 @@ ColumnLayout {
   readonly property bool loaded: !!section.hostState && section.hostState.loaded
   readonly property var update: Model.engineUpdate(section.hostState ? section.hostState.status : null)
   readonly property bool away: Model.isAway(section.hostState)
+  // An engine the plugin's repository pins and the installed plugin doesn't yet: it takes the older offer's place.
+  readonly property var pluginOffer: section.away ? null : Model.pluginEngineOffer(section.hostState ? section.hostState.status : null, section.selfInfo)
   readonly property var entries: Model.modelList(section.hostState ? section.hostState.status : null)
   // The rows are made per model id and kept across polls (a new list would rebuild them, and lose a bar that
   // is filling to its end), so the list is only replaced when the ids change.
@@ -150,10 +156,42 @@ ColumnLayout {
         Text {
           Layout.fillWidth: true
           Layout.leftMargin: headText.indent
-          visible: section.update !== null
+          visible: section.update !== null && section.pluginOffer === null
           textFormat: Text.PlainText
           text: section.update ? section.update.text + ". Update it in the machine's settings." : ""
           color: Tones.muted
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+          wrapMode: Text.Wrap
+        }
+        Text {
+          Layout.fillWidth: true
+          Layout.leftMargin: headText.indent
+          visible: section.pluginOffer !== null
+          textFormat: Text.PlainText
+          text: section.pluginOffer ? section.pluginOffer.text : ""
+          color: Tones.muted
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+          wrapMode: Text.Wrap
+        }
+        Button {
+          Layout.leftMargin: headText.indent
+          Layout.topMargin: Style.spacing.xxs
+          visible: section.pluginOffer !== null
+          enabled: !section.selfBusy
+          bordered: true
+          text: section.selfUpdating ? "Updating StartDGX…" : section.pluginOffer ? section.pluginOffer.button : ""
+          tooltipText: "Also in the machine's settings  (g)"
+          onClicked: section.actionRequested({ type: "selfEngine", host: section.host })
+        }
+        Text {
+          Layout.fillWidth: true
+          Layout.leftMargin: headText.indent
+          visible: section.selfFailure !== ""
+          textFormat: Text.PlainText
+          text: section.selfFailure
+          color: Color.urgent
           font.family: Style.font.family
           font.pixelSize: Style.font.bodySmall
           wrapMode: Text.Wrap

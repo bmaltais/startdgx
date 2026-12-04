@@ -265,8 +265,9 @@ rm -f "$FAKE_HOST/home/fake-status.json" "$FAKE_HOST/home/fake-memory.json"
 st 'isinstance(d["ram_available_gib"], float) and d["ram_available_gib"] > 0'; ok $? "status carries the host's available memory, which counts what programs outside the engine hold"
 settag v0.6.3-dgx.1; st 'd["engine_update"] == {"from": "v0.6.3-dgx.1", "to": "'"$pin"'"}'; ok $? "status says an older engine can be updated to the pin"
 settag "$pin"; st '"engine_update" not in d'; ok $? "and nothing where the host has the pin"
+st 'd["engine_tag"] == "'"$pin"'"'; ok $? "status says the host's engine tag"
 settag v9.9.9-dgx.9; st '"engine_update" not in d'; ok $? "and nothing where the host is newer, which an update would downgrade"
-settag 'not a tag'; st '"engine_update" not in d'; ok $? "and nothing for a tag it can't read"
+settag 'not a tag'; st '"engine_update" not in d and "engine_tag" not in d'; ok $? "and nothing for a tag it can't read"
 rm -f "$FAKE_MANIFEST"
 s start me@dgx qwen3.8-27b-tensorfold >/dev/null; ok $? "start runs on the host"
 tail -1 "$FAKE_LOG" | grep -q 'omarchy-local-ai start qwen3.8-27b-tensorfold'; ok $? "start sends the recipe to the engine"
@@ -1081,6 +1082,8 @@ F
 chmod +x "$tmp/bin/omarchy-plugin-validate" "$tmp/bin/omarchy-restart-shell"
 export FAKE_RESTART=$tmp/restart
 su_git() { git -c user.email=t@t -c user.name=t -c commit.gpgsign=false "$@"; }
+# su_commit PATH CONTENT: a commit on the origin that writes that one file.
+su_commit() { mkdir -p "$(dirname "$su_origin/$1")"; echo "$2" >"$su_origin/$1"; su_git -C "$su_origin" add -A; su_git -C "$su_origin" commit -q -m "change $1"; }
 su_origin=$tmp/su-origin su_plugin=$tmp/su-plugin
 mkdir -p "$su_origin/bin"; cp "$here/bin/startdgx" "$su_origin/bin/startdgx"
 su_git -C "$su_origin" init -q -b main && su_git -C "$su_origin" add -A && su_git -C "$su_origin" commit -q -m "first"
@@ -1105,12 +1108,49 @@ sj --json | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(not (d
 ok $? "self-update fast-forwards the folder, and does not restart the shell unless asked"
 if [ -e "$su_plugin/new.txt" ] && [ ! -e "$FAKE_RESTART" ]; then su_ok=0; else su_ok=1; fi
 ok "$su_ok" "the new file is there and the shell was not restarted"
-echo more >"$su_origin/more.txt"; su_git -C "$su_origin" add -A; su_git -C "$su_origin" commit -q -m "another"
+su_commit More.qml more
 sj --restart --json | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(not (d["updated"] and d["restarting"]))'
 ok $? "self-update --restart says it is restarting the shell"
 for _ in 1 2 3 4 5 6 7 8; do [ -e "$FAKE_RESTART" ] && break; sleep 1; done
 if [ -e "$FAKE_RESTART" ]; then su_ok=0; else su_ok=1; fi
 ok "$su_ok" "the shell was restarted, a moment later"
+# Restart only when needed: only what the shell loads itself (root QML, JS, qmldir, manifest.json, assets/, or a file not known to run fresh).
+suj() { local cond=$1; shift; sj "$@" --json | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(not ($cond))"; }
+rm -f "$FAKE_RESTART"
+suj 'len(d["head"]) == 40 and d["behind"] == 0 and not d["restart_needed"]' --local; ok $? "self-update --local says the folder's HEAD without a fetch"
+su_loaded=$(su_git -C "$su_plugin" rev-parse HEAD)
+sed -i 's/^ENGINE_TAG = .*/ENGINE_TAG = "v98.0.0-dgx.1"/' "$su_origin/bin/startdgx"; su_git -C "$su_origin" commit -q -am "pin a newer engine"
+su_commit docs/notes.md doc; su_commit tests/x.js test; su_commit demo/x.json '{}'; su_commit README.md readme
+suj 'd["behind"] == 5 and d["restart_needed"] is False and d["repo_pin"] == "v98.0.0-dgx.1" and d["pin"] != d["repo_pin"]' --check --loaded "$su_loaded"
+ok $? "self-update --check: only bin, docs, tests and demo changed needs no restart, and the repository's pin is read from the fetched commit"
+suj 'd["updated"] and not d["restart_needed"] and not d["restarting"] and d["pin"] == "v98.0.0-dgx.1"' --restart --loaded "$su_loaded"
+ok $? "self-update --restart restarts nothing when nothing the shell loads changed"
+sleep 3; if [ ! -e "$FAKE_RESTART" ]; then su_ok=0; else su_ok=1; fi
+ok "$su_ok" "and the shell was left alone"
+for su_file in manifest.json qmldir assets/icon.svg Model.js Panel.qml something-new; do
+  su_commit "$su_file" "$su_file"
+  suj 'd["restart_needed"] is True' --check --loaded "$su_loaded"; ok $? "self-update --check: a change to $su_file needs a restart"
+  su_git -C "$su_plugin" merge -q --ff-only FETCH_HEAD; su_loaded=$(su_git -C "$su_plugin" rev-parse HEAD)
+done
+su_git -C "$su_origin" mv Panel.qml docs/panel.txt; su_git -C "$su_origin" commit -q -m "move a view away"
+suj 'd["restart_needed"] is True' --check --loaded "$su_loaded"; ok $? "a file the shell loads that is renamed away needs a restart"
+sj --json >/dev/null
+# Pulled but not restarted: the shell still runs su_loaded.
+su_commit bin/other "a bin-only change on top"
+suj 'd["behind"] == 1 and d["restart_needed"] is True' --check --loaded "$su_loaded"; ok $? "a bin-only pull on top of a pulled, not restarted, change still needs the restart"
+suj 'd["behind"] == 1 and d["restart_needed"] is False' --check; ok $? "without --loaded, the folder's HEAD counts as loaded"
+sj --json >/dev/null
+suj 'd["behind"] == 0 and d["restart_needed"] is True' --check --loaded "$su_loaded"; ok $? "nothing to pull, and the restart still waits"
+suj 'not d["updated"] and d["restarting"]' --restart --loaded "$su_loaded"; ok $? "self-update --restart then restarts for what was pulled before"
+for _ in 1 2 3 4 5 6 7 8; do [ -e "$FAKE_RESTART" ] && break; sleep 1; done
+suj 'd["restart_needed"] is True' --check --loaded 0000000000000000000000000000000000000000; ok $? "a loaded commit git doesn't know needs a restart"
+sj --check --loaded 'HEAD;x' >/dev/null 2>"$tmp/su-err"; su_code=$?
+[ "$su_code" -ne 0 ] && grep -q -- "--loaded" "$tmp/su-err"; ok $? "self-update refuses a --loaded that isn't a commit id"
+# The fetched pin is read as text: nothing in the fetched file runs, and a pin that isn't a release is no pin.
+su_commit bin/startdgx "ENGINE_TAG = __import__('os').system('touch $tmp/su-ran')"
+suj 'd["repo_pin"] == ""' --check; ok $? "a fetched pin that isn't a release tag is no pin"
+if [ ! -e "$tmp/su-ran" ]; then su_ok=0; else su_ok=1; fi
+ok "$su_ok" "and nothing from the fetched commit ran"
 su_copy=$tmp/su-copy; mkdir -p "$su_copy/bin"; cp "$here/bin/startdgx" "$su_copy/bin/startdgx"
 python3 "$su_copy/bin/startdgx" self-update --check --json | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(not (not d["managed"] and "omarchy plugin add" in d["why"]))'
 ok $? "self-update says a plain copy (not a git checkout) can't update itself"
@@ -1227,10 +1267,26 @@ dj 'sorted(d) == ["demo@gx10-demo", "demo@spark-a", "demo@spark-b", "demo@spark-
 ok $? "demo hosts --json lists the fixture machines"
 # gx10-demo mirrors a real Spark's answers (tests/js/fixtures/gx10-*.json): long names, a recipe of yours, a model store with
 # models on it, and a recipe that measured one context twice.
+demo_pin=$("$here/bin/startdgx" engine --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag"])')
 dj 'd["managed"] and d["behind"] == 2 and len(d["changes"]) == 2 and not d["updated"]' self-update --check --json
 ok $? "demo self-update --check offers two changes and runs no git"
+dj 'd["restart_needed"] is False and d["repo_pin"] != d["pin"] and d["pin"] == "'"$demo_pin"'"' self-update --check --json
+ok $? "demo self-update --check: the repository pins a newer engine, and no restart is needed"
+dj 'd["engine_tag"] == "'"$demo_pin"'" and "engine_update" not in d' status demo@spark-a
+ok $? "demo status says the machine's engine tag"
 dj 'd["updated"] and d["behind"] == 0 and not d["restarting"]' self-update --restart --json
 ok $? "demo self-update updates nothing for real and never restarts the shell"
+dj 'd["engine_update"]["from"] == "'"$demo_pin"'" and d["engine_update"]["to"] != "'"$demo_pin"'"' status demo@spark-a
+ok $? "after it, demo status offers the newer engine"
+dj 'd["behind"] == 0 and d["pin"] == d["repo_pin"] != "'"$demo_pin"'"' self-update --check --json
+ok $? "and demo self-update has nothing more"
+echo '{"restart_needed": true}' >"$tmp/state/startdgx-demo/self-update.json"
+dj 'd["behind"] == 2 and d["restart_needed"] is True' self-update --check --json
+ok $? "demo self-update can be set to need a restart"
+echo '{"fail": "the network is gone"}' >"$tmp/state/startdgx-demo/self-update.json"
+ds self-update --json >/dev/null 2>"$tmp/su-err"; su_code=$?
+[ "$su_code" -ne 0 ] && grep -q "the network is gone" "$tmp/su-err"; ok $? "demo self-update can be set to fail, with why"
+rm "$tmp/state/startdgx-demo/self-update.json"
 g=demo@gx10-demo
 dj 'd["models"]["'$abl'"]["name"] == "Qwen3.8 27B Abliterated TensorFold" and d["models"]["'$abl'"]["shared"] and d["models"]["'$nem'"]["unit"] == "failed" and len(d["models"]) == 5' status $g
 ok $? "demo gx10-demo has a long-named shared model, a failed one, and five in all"
@@ -1242,7 +1298,7 @@ dj '{r["id"]: r for r in d}["nemotron-3.5-lightning-spark"]["user"] is True' lis
 ok $? "and it has a recipe of yours"
 dj 'd["store"] is None' storage $a --json; ok $? "a demo machine without storage.json has no store"
 model_keys='["endpoint", "error", "expected_load_seconds", "expected_remove_seconds", "expected_stop_seconds", "fit_reason", "fits", "image", "name", "observed", "port", "ram_total_gib", "recipe", "result", "runtime", "shared", "since_ms", "sub_state", "unit", "vendor", "ctx", "retired", "start_needs_gib"]'
-dj 'sorted(d) == ["best", "last", "link", "models", "ram_available_gib", "ram_total_gib", "share_error"] and all(sorted(set(m) - {"live_ram_gib", "update", "updating", "update_progress"}) == sorted('"$model_keys"') for m in d["models"].values())' status $a
+dj 'sorted(d) == ["best", "engine_tag", "last", "link", "models", "ram_available_gib", "ram_total_gib", "share_error"] and all(sorted(set(m) - {"live_ram_gib", "update", "updating", "update_progress"}) == sorted('"$model_keys"') for m in d["models"].values())' status $a
 ok $? "demo status has the engine's status and model row keys, and the host's available memory"
 dj 'd["models"]["'$qwen'"]["unit"] == "active" and d["models"]["'$abl'"]["fits"] is False and d["models"]["'$nem'"]["unit"] == "failed" and d["models"]["'$nem'"]["error"]' status $a
 ok $? "demo spark-a has a running model, one that doesn't fit, and one that failed"

@@ -1998,7 +1998,7 @@ test("recipeOffers: a model's build for other hardware is not listed beside the 
   assert.deepStrictEqual(M.recipeOffers([list[0], list[2]], { models: {} }).map((o) => o.recipe.id), ["flash-gufo", "z-image-turbo-sdcpp"], "two of the same name blocked: neither is usable, both stay")
 })
 
-const selfJson = (over) => JSON.stringify(Object.assign({ managed: true, why: "", commit: "d2efd47", subject: "Picker", behind: 0, changes: [], dirty: false, ok: true, updated: false, restarting: false }, over))
+const selfJson = (over) => JSON.stringify(Object.assign({ managed: true, why: "", commit: "d2efd47", subject: "Picker", behind: 0, changes: [], dirty: false, ok: true, updated: false, restarting: false, restart_needed: false, head: "a".repeat(40), pin: "v0.22.0-dgx.1", repo_pin: "v0.22.0-dgx.1" }, over))
 
 test("parseSelfUpdate reads the CLI's answer and refuses what isn't one", () => {
   const d = M.parseSelfUpdate(selfJson({ behind: 2, changes: ["a", "b"] }))
@@ -2018,7 +2018,7 @@ test("appPages: what the StartDGX window says and offers", () => {
   const keys = (c) => page(c).map((f) => f.key + ":" + f.type)
   assert.deepStrictEqual(keys({}), ["installed:info", "check:info"], "before the first answer")
   assert.deepStrictEqual(keys({ info: M.parseSelfUpdate(selfJson()) }), ["installed:info", "check:action"], "up to date: check again")
-  const waiting = M.parseSelfUpdate(selfJson({ behind: 3, changes: ["one", "two"] }))
+  const waiting = M.parseSelfUpdate(selfJson({ behind: 3, changes: ["one", "two"], restart_needed: true }))
   const u = page({ info: waiting }).find((f) => f.key === "update")
   assert.strictEqual(u.type, "action"); assert.strictEqual(u.button, "Update…")
   assert.ok(/3 newer changes: one; two \(and 1 more\)\. Updating restarts the shell/.test(u.hint), u.hint)
@@ -2029,6 +2029,80 @@ test("appPages: what the StartDGX window says and offers", () => {
   const failed = page({ error: "Can't reach the plugin's repository" })
   assert.deepStrictEqual(failed.map((f) => f.key), ["installed", "problem", "check"])
   assert.strictEqual(failed[1].note.kind, "bad")
+})
+
+test("appPages: says the truth about the restart", () => {
+  const field = (over, c) => M.appPages(Object.assign({ info: M.parseSelfUpdate(selfJson(over)), error: "", checking: false, updating: false }, c))[0].fields.find((f) => f.key === "update")
+  const quiet = field({ behind: 1, changes: ["pin"] })
+  assert.strictEqual(quiet.button, "Update")
+  assert.ok(/1 newer change: pin\. No restart is needed: this window stays open\./.test(quiet.hint), quiet.hint)
+  const loud = field({ behind: 1, changes: ["view"], restart_needed: true })
+  assert.strictEqual(loud.button, "Update…")
+  assert.ok(/Updating restarts the shell/.test(loud.hint), loud.hint)
+  const pending = field({ restart_needed: true })
+  assert.strictEqual(pending.label, "Restart needed")
+  assert.strictEqual(pending.button, "Restart")
+  assert.ok(/still runs the older version/.test(pending.hint), pending.hint)
+  assert.strictEqual(M.selfUpdateWaiting(M.parseSelfUpdate(selfJson({ restart_needed: true }))), true, "a pulled update waits for its restart")
+  const done = M.appPages({ info: M.parseSelfUpdate(selfJson({ updated: true })), error: "", checking: false, updating: false })[0].fields.find((f) => f.key === "check")
+  assert.ok(/No restart was needed/.test(done.hint), done.hint)
+  const going = M.appPages({ info: M.parseSelfUpdate(selfJson({ updated: true, restarting: true, restart_needed: true })), error: "", checking: false, updating: false })[0].fields
+  assert.deepStrictEqual(going.map((f) => f.key + ":" + f.type), ["installed:info", "restarting:info"])
+})
+
+test("parseSelfUpdate: the restart is assumed needed when the answer doesn't say", () => {
+  assert.strictEqual(M.parseSelfUpdate(JSON.stringify({ managed: true, changes: [] })).restartNeeded, false)
+  assert.strictEqual(M.parseSelfUpdate(JSON.stringify({ managed: true, behind: 1, changes: ["a"] })).restartNeeded, true)
+  const d = M.parseSelfUpdate(selfJson({ repo_pin: "v0.23.0-dgx.1" }))
+  assert.deepStrictEqual([d.head, d.pin, d.repoPin], ["a".repeat(40), "v0.22.0-dgx.1", "v0.23.0-dgx.1"])
+})
+
+const newer = (over) => M.parseSelfUpdate(selfJson(Object.assign({ behind: 1, changes: ["pin"], repo_pin: "v0.23.0-dgx.1" }, over)))
+const hostOn = (tag) => M.parseStatus(statusText({}, tag ? { engine_tag: tag } : {}))
+
+test("pluginEngineOffer: the repository pins a newer engine than the machine's, and the installed plugin doesn't yet", () => {
+  const o = M.pluginEngineOffer(hostOn("v0.22.0-dgx.1"), newer())
+  assert.deepStrictEqual([o.from, o.to, o.restart, o.button], ["v0.22.0-dgx.1", "v0.23.0-dgx.1", false, "Update StartDGX and engine…"])
+  assert.ok(/v0\.22\.0-dgx\.1; v0\.23\.0-dgx\.1 is available/.test(o.text) && /terminal/.test(o.text) && !/restart/i.test(o.text), o.text)
+  const r = M.pluginEngineOffer(hostOn("v0.21.0-dgx.1"), newer({ restart_needed: true }))
+  assert.deepStrictEqual([r.restart, r.button], [true, "Update StartDGX and restart"])
+  assert.ok(/restarts the shell/.test(r.text), r.text)
+  assert.strictEqual(M.pluginEngineOffer(hostOn("v0.23.0-dgx.1"), newer()), null, "the machine has it")
+  assert.strictEqual(M.pluginEngineOffer(hostOn("v0.24.0-dgx.1"), newer()), null, "the machine is newer")
+  assert.strictEqual(M.pluginEngineOffer(hostOn(""), newer()), null, "no engine tag")
+  assert.strictEqual(M.pluginEngineOffer(null, newer()), null)
+  assert.strictEqual(M.pluginEngineOffer(hostOn("v0.21.0-dgx.1"), null), null)
+  assert.strictEqual(M.pluginEngineOffer(hostOn("v0.21.0-dgx.1"), newer({ repo_pin: "v0.22.0-dgx.1" })), null, "the installed plugin pins it already: the engine offer is the one")
+  assert.strictEqual(M.pluginEngineOffer(hostOn("v0.21.0-dgx.1"), newer({ repo_pin: "" })), null)
+  assert.strictEqual(M.pluginEngineOffer(hostOn("v0.21.0-dgx.1"), newer({ behind: 0 })), null)
+  assert.strictEqual(M.pluginEngineOffer(hostOn("v0.21.0-dgx.1"), newer({ managed: false })), null, "unmanaged")
+  assert.strictEqual(M.pluginEngineOffer(hostOn("v0.21.0-dgx.1"), newer({ dirty: true })), null, "local changes")
+})
+
+test("afterSelfUpdate: the engine update starts only after an update that needs no restart and brought the pin", () => {
+  const done = (over) => M.parseSelfUpdate(selfJson(Object.assign({ updated: true, pin: "v0.23.0-dgx.1", repo_pin: "v0.23.0-dgx.1" }, over)))
+  assert.deepStrictEqual(M.afterSelfUpdate(done(), hostOn("v0.22.0-dgx.1")), { engine: true, message: "" })
+  const restart = M.afterSelfUpdate(done({ restart_needed: true }), hostOn("v0.22.0-dgx.1"))
+  assert.strictEqual(restart.engine, false); assert.ok(/needs a restart/.test(restart.message), restart.message)
+  const none = M.afterSelfUpdate(done({ pin: "v0.22.0-dgx.1" }), hostOn("v0.22.0-dgx.1"))
+  assert.strictEqual(none.engine, false); assert.ok(none.message !== "")
+  assert.strictEqual(M.afterSelfUpdate(null, hostOn("v0.22.0-dgx.1")).engine, false, "no answer: nothing starts")
+})
+
+test("selfCommand: the commit the shell loaded goes with every look and update", () => {
+  assert.deepStrictEqual(M.selfCommand("s", ["--check"], ""), ["s", "self-update", "--check", "--json"])
+  assert.deepStrictEqual(M.selfCommand("s", ["--restart"], "abc"), ["s", "self-update", "--restart", "--json", "--loaded", "abc"])
+})
+
+test("a machine's settings offer the same update as its row, and show why it failed", () => {
+  const offer = M.pluginEngineOffer(hostOn("v0.22.0-dgx.1"), newer())
+  const general = (over) => M.hostPages(Object.assign({ machine: "m", update: null, needsSetup: false, storage: null, readError: "", busy: false, pluginOffer: offer }, over))[0].fields
+  const field = general().find((f) => f.key === "pluginEngine")
+  assert.deepStrictEqual([field.type, field.button, field.hint, field.disabled], ["action", offer.button, offer.text, false])
+  assert.strictEqual(general({ selfBusy: true }).find((f) => f.key === "pluginEngine").disabled, true)
+  assert.deepStrictEqual(general({ selfFailure: "no network" }).find((f) => f.key === "pluginEngine").note, { kind: "bad", text: "no network" })
+  assert.ok(!general({ update: { from: "a", to: "b", text: "t" } }).some((f) => f.key === "update"), "the newer offer replaces the older one")
+  assert.deepStrictEqual(M.hostChange("h", "pluginEngine", undefined, null), { action: { type: "selfEngine", host: "h" } })
 })
 
 test("appChange: Update… and Check ask for the update and the look", () => {

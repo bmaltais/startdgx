@@ -467,6 +467,8 @@ def cmd_status(args):
   except ValueError:
     document = None
   extra = {}
+  if tag and ENGINE_TAG_RE.match(tag[1]):
+    extra["engine_tag"] = tag[1]
   if update:
     extra["engine_update"] = update
   if kib:
@@ -1992,17 +1994,24 @@ def cmd_engine(args):
 
 
 # self-update: the plugin updates itself, on this computer (no host, no ssh). It is `omarchy plugin update` for this one plugin,
-# which the panel can ask for: fetch the repo's HEAD, fast-forward the folder to it, validate it (rolling back if it fails), and
-# with --restart restart the Omarchy shell a moment later, which is what loads the new files (the shell keeps running the old
-# ones until then). A folder that is not a git checkout (a copy made by scripts/reload) or that has edits is refused, with why.
+# which the panel can ask for: fetch the repo's HEAD, fast-forward the folder to it and validate it (rolling back if it fails).
+# The shell watches the folder and hot-reloads plugins on a change, but StartDGX's service is keepLoaded, so it goes on running
+# the QML it started with: only a shell restart loads new files, and only for what the shell loads itself (this CLI runs afresh
+# on every call). --restart restarts the shell a moment later, when that is needed. A folder that is not a git checkout (a copy
+# made by scripts/reload) or that has edits is refused, with why.
 PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 SELF_UPDATE_CHANGES = 8
+# What never needs the restart: folders and files the shell doesn't load. Anything else, a file added later too, needs it.
+SELF_FRESH_DIRS = ("bin", "demo", "docs", "tests", "scripts", ".githooks")
+SELF_FRESH_FILES = (".gitignore", ".gitmodules", "LICENSE", "devkit.conf", "known-families.json", "package.json", "recipe-authoring-brief.txt")
+SELF_PIN_RE = re.compile(r'^ENGINE_TAG = "(v\d+\.\d+\.\d+-dgx\.\d+)"$', re.M)
+COMMIT_RE = re.compile(r"^([0-9a-f]{40}|[0-9a-f]{64})$")
 
 
 def self_git(*argv, check=False):
   env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND=os.environ.get("GIT_SSH_COMMAND", "ssh -oBatchMode=yes"))
   try:
-    run = subprocess.run(["git", "-C", PLUGIN_DIR, *argv], capture_output=True, text=True, timeout=60, env=env)
+    run = subprocess.run(["git", "-C", PLUGIN_DIR, *argv], capture_output=True, text=True, errors="replace", timeout=60, env=env)
   except (OSError, subprocess.SubprocessError) as error:
     raise Error(f"git didn't run: {error}") from error
   if check and run.returncode != 0:
@@ -2010,60 +2019,122 @@ def self_git(*argv, check=False):
   return run
 
 
-def self_state(fetch=True):
-  """The plugin folder against its repo's HEAD: { managed, why, commit, subject, behind, changes, dirty }."""
-  if DEMO:
-    return {"managed": True, "why": "", "commit": "d2efd47", "subject": "Picker: a model is listed once", "behind": 2, "dirty": False,
-            "changes": ["Set up shares the model on the tailnet", "A model is listed once in the picker"]}
+def self_pin(commit):
+  """The engine release a commit of the plugin pins, read from its bin/startdgx as text (nothing of it runs), or ""."""
+  show = self_git("show", f"{commit}:bin/startdgx")
+  found = SELF_PIN_RE.search(show.stdout) if show.returncode == 0 else None
+  return found[1] if found else ""
+
+
+def self_needs_restart(loaded, target):
+  """Whether going from the commit the shell loaded to `target` changes a file the shell loads itself. A renamed file counts
+  under both names, and a commit git doesn't know counts as needing it."""
+  diff = self_git("diff", "--name-only", "--no-renames", "-z", loaded, target, "--")
+  if diff.returncode != 0:
+    return True
+  return any(not (path.split("/", 1)[0] in SELF_FRESH_DIRS if "/" in path else path in SELF_FRESH_FILES or path.endswith(".md"))
+             for path in diff.stdout.split("\0") if path)
+
+
+def self_state(fetch=True, loaded=""):
+  """The plugin folder against its repo's HEAD: { managed, why, commit, subject, behind, changes, dirty, head, pin, repo_pin,
+  restart_needed }. `loaded` is the commit the running shell started with ("" when not known: the folder's HEAD)."""
+  state = {"managed": True, "why": "", "commit": "", "subject": "", "behind": 0, "changes": [], "dirty": False,
+           "head": "", "pin": "", "repo_pin": "", "restart_needed": False}
   inside = self_git("rev-parse", "--is-inside-work-tree")
   top = self_git("rev-parse", "--show-toplevel").stdout.strip()
   if inside.returncode != 0 or os.path.realpath(top) != PLUGIN_DIR:
-    return {"managed": False, "why": "This copy of the plugin was not installed with `omarchy plugin add`, so it can't update itself. Add it again, or update the checkout it was copied from.",
-            "commit": "", "subject": "", "behind": 0, "changes": [], "dirty": False}
-  head = self_git("log", "-1", "--format=%h%n%s").stdout.splitlines()
-  state = {"managed": True, "why": "", "commit": head[0] if head else "", "subject": head[1] if len(head) > 1 else "", "behind": 0, "changes": [],
-           "dirty": bool(self_git("status", "--porcelain").stdout.strip())}
+    return dict(state, managed=False, why="This copy of the plugin was not installed with `omarchy plugin add`, so it can't update itself. Add it again, or update the checkout it was copied from.")
+  head = self_git("log", "-1", "--format=%H%n%h%n%s").stdout.splitlines() + ["", "", ""]
+  state.update(head=head[0], commit=head[1], subject=head[2], dirty=bool(self_git("status", "--porcelain").stdout.strip()), pin=self_pin("HEAD"))
+  state["repo_pin"], target = state["pin"], "HEAD"
   if fetch:
     fetched = self_git("fetch", "--quiet", "origin", "HEAD")
     if fetched.returncode != 0:
       raise Error(f"Can't reach the plugin's repository: {(fetched.stderr.strip() or 'fetch failed')[-200:]}")
     state["behind"] = int(self_git("rev-list", "--count", "HEAD..FETCH_HEAD", check=True).stdout.strip() or 0)
     state["changes"] = self_git("log", f"--max-count={SELF_UPDATE_CHANGES}", "--format=%s", "HEAD..FETCH_HEAD").stdout.splitlines()
+    if state["behind"] > 0:
+      state["repo_pin"], target = self_pin("FETCH_HEAD"), "FETCH_HEAD"
+  state["restart_needed"] = self_needs_restart(loaded or state["head"], target)
   return state
 
 
+# Demo: an update waits, pinning the next engine minor release. Its state is a file of the demo's own, which may also say
+# {"restart_needed": true}, so both offers can be seen, or {"fail": "why"}, which the update then fails with; no git, no restart.
+def demo_self_file():
+  return os.path.join(demo_dir(), "self-update.json")
+
+
+def demo_self_record():
+  try:
+    with open(demo_self_file()) as f:
+      return json.load(f)
+  except (OSError, ValueError):
+    return {}
+
+
+def demo_pin():
+  """The engine the demo plugin pins now: the next minor release once the demo has updated itself."""
+  if not demo_self_record().get("updated"):
+    return ENGINE_TAG
+  major, minor = ENGINE_TAG_RE.match(ENGINE_TAG).groups()[:2]
+  return f"v{major}.{int(minor) + 1}.0-dgx.1"
+
+
+def demo_self_state():
+  record = demo_self_record()
+  updated = bool(record.get("updated"))
+  major, minor = ENGINE_TAG_RE.match(ENGINE_TAG).groups()[:2]
+  next_pin = f"v{major}.{int(minor) + 1}.0-dgx.1"
+  return {"managed": True, "why": "", "commit": "7a1c9e2" if updated else "d2efd47",
+          "subject": f"Pin engine {next_pin}" if updated else "Picker: a model is listed once", "dirty": False,
+          "head": ("7a1c9e2" if updated else "d2efd47").ljust(40, "0"), "pin": demo_pin(), "repo_pin": next_pin,
+          "behind": 0 if updated else 2, "changes": [] if updated else [f"Pin engine {next_pin}", "A model is listed once in the picker"],
+          "restart_needed": bool(record.get("restart_needed"))}
+
+
 def cmd_self_update(args):
-  state = self_state()
+  if args.loaded and not COMMIT_RE.match(args.loaded):
+    raise Error("--loaded takes a full commit id")
+  state = demo_self_state() if DEMO else self_state(fetch=not args.local, loaded=args.loaded)
   result = dict(state, ok=True, updated=False, restarting=False)
-  if not args.check and state["managed"] and state["behind"] > 0:
-    if state["dirty"]:
-      raise Error(f"The plugin's folder has local changes ({PLUGIN_DIR}), so it was not updated. Stash or discard them, then try again.")
-    if DEMO:
-      result.update(updated=True, behind=0)
-    else:
-      before = self_git("rev-parse", "HEAD", check=True).stdout.strip()
-      if self_git("merge", "--ff-only", "FETCH_HEAD").returncode != 0:
-        raise Error("The plugin can't be fast-forwarded: its history has diverged from the repository's. Nothing was changed.")
-      validate = shutil.which("omarchy-plugin-validate")
-      if validate and subprocess.run([validate, PLUGIN_DIR], capture_output=True).returncode != 0:
-        self_git("reset", "--hard", before)
-        raise Error("The new version failed Omarchy's plugin validation, so it was rolled back.")
-      after = self_state(fetch=False)
-      result.update(updated=True, commit=after["commit"], subject=after["subject"], behind=0)
-    if args.restart and not DEMO:
-      # The shell loads a plugin once, when it starts: restart it a moment after this answer is out, detached so it outlives this process.
+  if not (args.check or args.local) and state["managed"]:
+    if state["behind"] > 0:
+      if state["dirty"]:
+        raise Error(f"The plugin's folder has local changes ({PLUGIN_DIR}), so it was not updated. Stash or discard them, then try again.")
+      if DEMO:
+        if demo_self_record().get("fail"):
+          raise Error(str(demo_self_record()["fail"]))
+        os.makedirs(demo_dir(), exist_ok=True)
+        write_json(demo_self_file(), dict(demo_self_record(), updated=True))
+        result.update(demo_self_state(), updated=True)
+      else:
+        if self_git("merge", "--ff-only", "FETCH_HEAD").returncode != 0:
+          raise Error("The plugin can't be fast-forwarded: its history has diverged from the repository's. Nothing was changed.")
+        validate = shutil.which("omarchy-plugin-validate")
+        if validate and subprocess.run([validate, PLUGIN_DIR], capture_output=True).returncode != 0:
+          self_git("reset", "--hard", state["head"])
+          raise Error("The new version failed Omarchy's plugin validation, so it was rolled back.")
+        result.update(self_state(fetch=False, loaded=args.loaded or state["head"]), updated=True)
+    # What was pulled before and not restarted counts too. The shell is restarted a moment after this answer is out, detached
+    # so it outlives this process.
+    if args.restart and result["restart_needed"] and not DEMO:
       subprocess.Popen(["sh", "-c", "sleep 2; exec omarchy-restart-shell"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
       result["restarting"] = True
   if args.json:
     print(json.dumps(result))
-  elif not state["managed"]:
+    return
+  restart = (" Restarting the shell." if result["restarting"] else " Restart the shell to load it: omarchy-restart-shell" if result["restart_needed"]
+             else " No restart is needed.")
+  if not state["managed"]:
     print(state["why"])
   elif result["updated"]:
-    print(f"Updated to {result['commit']}." + (" Restarting the shell." if result["restarting"] else " Restart the shell to load it: omarchy-restart-shell"))
+    print(f"Updated to {result['commit']}." + restart)
   elif state["behind"] > 0:
     print(f"{state['behind']} newer change(s) at {state['commit']}: " + "; ".join(state["changes"]))
   else:
-    print(f"Up to date at {state['commit']}.")
+    print(f"Up to date at {state['commit']}." + (restart if result["restart_needed"] else ""))
 
 
 # hf search: the anonymous Hugging Face API, read-only, on this computer (no host, no ssh). The base address is
@@ -3018,7 +3089,10 @@ def demo_status(args):
     # The engine says what a start needs on a set-up model's row, not on a setup's.
     row = row if row["unit"] == "installing" else {"start_needs_gib": demo_needs_gib(row), **row}
     return {**row, "live_ram_gib": round(held * 0.8, 1)} if row["unit"] == "active" and held else row
-  print(json.dumps({**status, "ram_available_gib": available, **({"comfyui": running} if running else {}),
+  # The machine's engine release: the one the fixtures' machines were installed with, which a demo plugin update leaves behind.
+  tag = (status.get("engine_update") or {}).get("from") or ENGINE_TAG
+  update = engine_update(tag, demo_pin()) if demo_self_record().get("updated") else status.get("engine_update")
+  print(json.dumps({**status, "engine_tag": tag, **({"engine_update": update} if update else {}), "ram_available_gib": available, **({"comfyui": running} if running else {}),
                     "models": {rid: shown(row) for rid, row in status["models"].items()}}, indent=2))
 
 
@@ -4981,10 +5055,13 @@ def build_parser():
   de.set_defaults(fn=cmd_destination)
   e = sub.add_parser("engine"); e.add_argument("--json", action="store_true"); e.set_defaults(fn=cmd_engine)
   su = sub.add_parser("self-update", description="Update this plugin from its repository (what `omarchy plugin update` does for it): fast-forward its folder to the "
-                      "repository's HEAD and validate it. --check only says whether there is something newer. --restart then restarts the Omarchy shell, which loads the new files.")
+                      "repository's HEAD and validate it. --check only says whether there is something newer. --restart then restarts the Omarchy shell, "
+                      "only when a file the shell loads itself changed.")
   su.add_argument("--check", action="store_true", help="only look: change nothing")
-  su.add_argument("--restart", action="store_true", help="after an update, restart the Omarchy shell a moment later")
-  su.add_argument("--json", action="store_true", help="as {managed, why, commit, subject, behind, changes, dirty, updated, restarting}")
+  su.add_argument("--local", action="store_true", help="only say what the folder is at: no fetch, change nothing")
+  su.add_argument("--restart", action="store_true", help="restart the Omarchy shell a moment later, if the new files need it")
+  su.add_argument("--loaded", metavar="COMMIT", default="", help="the commit the running shell started with, when the folder may have moved since (default: its HEAD)")
+  su.add_argument("--json", action="store_true", help="as {managed, why, commit, subject, behind, changes, dirty, head, pin, repo_pin, restart_needed, updated, restarting}")
   su.set_defaults(fn=cmd_self_update)
   add("add", cmd_add)
   i = add("install", cmd_install, timeout=3600)
