@@ -74,7 +74,7 @@ FocusScope {
     : card.kind === "host"
     ? Model.hostPages({
         machine: card.machine, update: Model.engineUpdate(card.status), needsSetup: !!card.dgx.setupNeeded[card.host],
-        pluginOffer: Model.pluginEngineOffer(card.status, card.dgx.selfInfo), selfBusy: card.dgx.selfUpdating || card.dgx.selfChecking,
+        pluginOffer: Model.pluginEngineOffer(card.dgx.shownState[card.host] || null, card.dgx.selfInfo, !!card.dgx.setupNeeded[card.host]), selfBusy: card.dgx.selfUpdating || card.dgx.selfChecking,
         selfFailure: card.dgx.selfFailure && card.dgx.selfFailure.host === card.host ? card.dgx.selfFailure.text : "",
         storage: card.storage, readError: card.dgx.storageErrors[card.host] || "", busy: (card.dgx.pending[card.host + "/"] || "") !== "",
         // The Fugue helper page is for a machine that answers; what it says is read when the window opens and after each click.

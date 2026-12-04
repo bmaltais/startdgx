@@ -60,6 +60,7 @@ Two things upgrade separately: the panel on your desktop, and the engine on each
    ```
    startdgx self-update --check     # is there something newer? changes nothing
    startdgx self-update --restart   # update, then restart the shell if that is needed
+   startdgx self-update --local --restart --loaded COMMIT   # no fetch: restart if what changed since COMMIT needs it
    ```
    This works for a plugin added with `omarchy plugin add` (a git checkout in `~/.config/omarchy/plugins/`). A plain copy
    or a folder with local edits is refused, and the window says why: remove the plugin and add it again (step 1 of the

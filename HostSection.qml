@@ -34,7 +34,7 @@ ColumnLayout {
   readonly property var update: Model.engineUpdate(section.hostState ? section.hostState.status : null)
   readonly property bool away: Model.isAway(section.hostState)
   // An engine the plugin's repository pins and the installed plugin doesn't yet: it takes the older offer's place.
-  readonly property var pluginOffer: section.away ? null : Model.pluginEngineOffer(section.hostState ? section.hostState.status : null, section.selfInfo)
+  readonly property var pluginOffer: Model.pluginEngineOffer(section.hostState, section.selfInfo, section.needsSetup)
   readonly property var entries: Model.modelList(section.hostState ? section.hostState.status : null)
   // The rows are made per model id and kept across polls (a new list would rebuild them, and lose a bar that
   // is filling to its end), so the list is only replaced when the ids change.

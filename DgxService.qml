@@ -124,25 +124,28 @@ Item {
     service.selfFailure = null
     selfQuery.ask("self", Model.selfCommand(service.script, ["--check"], service.selfLoaded))
   }
-  function runSelfUpdate(restart, host, thenEngine) {
+  function runSelfUpdate(flags, host, thenEngine) {
     if (service.selfUpdating || selfQuery.busy) return
     service.selfError = ""
     service.selfFailure = null
     service.selfUpdating = true
     service.selfHost = host
     service.selfThenEngine = thenEngine
-    selfProc.command = Model.selfCommand(service.script, restart ? ["--restart"] : [], service.selfLoaded)
+    selfProc.command = Model.selfCommand(service.script, flags, service.selfLoaded)
     selfProc.running = true
   }
-  // The StartDGX window's Update (and Restart): restarts if needed.
-  function updateSelf() { service.runSelfUpdate(true, "", false) }
+  // The StartDGX window's Update: the CLI restarts if what it fetched needs it. Its Restart, for what was pulled before,
+  // fetches nothing.
+  function updateSelf() { service.runSelfUpdate(["--restart"], "", false) }
+  function restartSelf() { service.runSelfUpdate(["--local", "--restart"], "", false) }
   function pluginEngineOffer(host) {
-    return Model.pluginEngineOffer((service.hostState[host] || {}).status || null, service.selfInfo)
+    return Model.pluginEngineOffer(service.hostState[host] || null, service.selfInfo, !!service.setupNeeded[host])
   }
-  // A machine's offer of an engine the plugin doesn't pin yet: what it said it would do, and no more.
+  // A machine's offer of an engine the plugin doesn't pin yet. The look it came from may be old, so the CLI decides about
+  // the restart; the engine update follows only where the offer said it would and the shell isn't restarting.
   function updateSelfFor(host) {
     const offer = service.pluginEngineOffer(host)
-    if (offer) service.runSelfUpdate(offer.restart, host, !offer.restart)
+    if (offer) service.runSelfUpdate(["--restart"], host, !offer.restart)
   }
   function selfUpdated(code, out, err) {
     service.selfUpdating = false

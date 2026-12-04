@@ -1141,7 +1141,15 @@ suj 'd["behind"] == 1 and d["restart_needed"] is True' --check --loaded "$su_loa
 suj 'd["behind"] == 1 and d["restart_needed"] is False' --check; ok $? "without --loaded, the folder's HEAD counts as loaded"
 sj --json >/dev/null
 suj 'd["behind"] == 0 and d["restart_needed"] is True' --check --loaded "$su_loaded"; ok $? "nothing to pull, and the restart still waits"
-suj 'not d["updated"] and d["restarting"]' --restart --loaded "$su_loaded"; ok $? "self-update --restart then restarts for what was pulled before"
+su_commit bin/later "not pulled by a restart"
+su_head=$(su_git -C "$su_plugin" rev-parse HEAD)
+mv "$su_origin" "$su_origin.away"
+suj 'not d["updated"] and d["restarting"]' --local --restart --loaded "$su_loaded"; ok $? "self-update --local --restart restarts for what was pulled before, with the repository out of reach"
+mv "$su_origin.away" "$su_origin"
+if [ "$(su_git -C "$su_plugin" rev-parse HEAD)" = "$su_head" ]; then su_ok=0; else su_ok=1; fi
+ok "$su_ok" "and pulls nothing"
+suj 'not d["restarting"]' --local --restart; ok $? "and restarts nothing when no restart waits"
+suj 'not d["restarting"] and not d["updated"]' --check --restart --loaded "$su_loaded"; ok $? "self-update --check never restarts"
 for _ in 1 2 3 4 5 6 7 8; do [ -e "$FAKE_RESTART" ] && break; sleep 1; done
 suj 'd["restart_needed"] is True' --check --loaded 0000000000000000000000000000000000000000; ok $? "a loaded commit git doesn't know needs a restart"
 sj --check --loaded 'HEAD;x' >/dev/null 2>"$tmp/su-err"; su_code=$?

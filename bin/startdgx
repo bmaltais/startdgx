@@ -2099,8 +2099,8 @@ def cmd_self_update(args):
     raise Error("--loaded takes a full commit id")
   state = demo_self_state() if DEMO else self_state(fetch=not args.local, loaded=args.loaded)
   result = dict(state, ok=True, updated=False, restarting=False)
-  if not (args.check or args.local) and state["managed"]:
-    if state["behind"] > 0:
+  if not args.check and state["managed"]:
+    if state["behind"] > 0 and not args.local:
       if state["dirty"]:
         raise Error(f"The plugin's folder has local changes ({PLUGIN_DIR}), so it was not updated. Stash or discard them, then try again.")
       if DEMO:
@@ -5058,7 +5058,7 @@ def build_parser():
                       "repository's HEAD and validate it. --check only says whether there is something newer. --restart then restarts the Omarchy shell, "
                       "only when a file the shell loads itself changed.")
   su.add_argument("--check", action="store_true", help="only look: change nothing")
-  su.add_argument("--local", action="store_true", help="only say what the folder is at: no fetch, change nothing")
+  su.add_argument("--local", action="store_true", help="no fetch and no update: say what the folder is at (with --restart, restart if that waits)")
   su.add_argument("--restart", action="store_true", help="restart the Omarchy shell a moment later, if the new files need it")
   su.add_argument("--loaded", metavar="COMMIT", default="", help="the commit the running shell started with, when the folder may have moved since (default: its HEAD)")
   su.add_argument("--json", action="store_true", help="as {managed, why, commit, subject, behind, changes, dirty, head, pin, repo_pin, restart_needed, updated, restarting}")

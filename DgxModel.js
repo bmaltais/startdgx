@@ -896,7 +896,7 @@ function appPages(c) {
       hint: info.behind + " newer change" + (info.behind === 1 ? "" : "s") + ": " + info.changes.join("; ") + more + ". "
         + (info.restartNeeded ? "Updating " + RESTART_WORDS + "." : "No restart is needed: this window stays open.") })
   } else if (info && info.restartNeeded) {
-    fields.push({ key: "update", type: "action", label: "Restart needed", button: c.updating ? "Restarting…" : "Restart", disabled: busy,
+    fields.push({ key: "restart", type: "action", label: "Restart needed", button: c.updating ? "Restarting…" : "Restart", disabled: busy,
       hint: "StartDGX was updated on disk, but the shell still runs the older version. Loading it " + RESTART_WORDS + "." })
   } else if (info) {
     fields.push({ key: "check", type: "action", label: "Up to date", button: c.checking ? "Looking…" : "Check again", disabled: busy,
@@ -912,6 +912,7 @@ function appPages(c) {
 function appChange(key) {
   if (key === "update") return { type: "selfUpdate" }
   if (key === "check") return { type: "selfCheck" }
+  if (key === "restart") return { type: "selfRestart" }
   return null
 }
 
@@ -928,9 +929,12 @@ function engineNewer(a, b) {
 }
 
 // What a machine offers when the plugin's repository pins a newer engine than the machine runs and the installed plugin
-// doesn't pin it yet (status's `engine_tag`, parseSelfUpdate's answer): { from, to, restart, text, button }, or null.
-// A copy that can't update itself, or has local changes, offers nothing.
-function pluginEngineOffer(status, info) {
+// doesn't pin it yet (the machine's state and its status's `engine_tag`, parseSelfUpdate's answer): { from, to, restart,
+// text, button }, or null. A machine that is away or needs its root setup offers nothing, nor does a copy that can't
+// update itself or has local changes.
+function pluginEngineOffer(hostState, info, needsSetup) {
+  if (needsSetup || isAway(hostState)) return null
+  const status = hostState ? hostState.status : null
   const from = status && typeof status.engine_tag === "string" ? status.engine_tag : ""
   if (!info || !info.managed || info.dirty || !(info.behind > 0)) return null
   if (!engineNewer(info.repoPin, from) || !engineNewer(info.repoPin, info.pin)) return null
@@ -942,11 +946,11 @@ function pluginEngineOffer(status, info) {
     button: restart ? "Update StartDGX and restart" : "Update StartDGX and engine…" }
 }
 
-// After the self-update of that offer, with no restart asked: { engine: whether to start the engine update, message: why not }.
-// The repository may have moved since the look, so the answer decides.
+// After the self-update of that offer: { engine: whether to start the engine update, message: why not }. The repository may
+// have moved since the look, so the answer decides; a shell that is restarting starts nothing.
 function afterSelfUpdate(info, status) {
   if (!info) return { engine: false, message: "The answer could not be read" }
-  if (info.restartNeeded) return { engine: false, message: "StartDGX was updated, but it needs a restart of the shell first: StartDGX's own settings (the gear at the top) have Restart." }
+  if (info.restarting) return { engine: false, message: "" }
   if (!engineNewer(info.pin, status ? status.engine_tag : "")) return { engine: false, message: "StartDGX was updated, and it has no newer engine for this machine." }
   return { engine: true, message: "" }
 }

@@ -267,6 +267,7 @@ Item {
     case "appSettings": root.showAppSettings(); break
     case "selfCheck": core.checkSelf(false); break
     case "selfUpdate": core.updateSelf(); break
+    case "selfRestart": core.restartSelf(); break
     case "selfEngine": core.updateSelfFor(action.host); break
     case "hostSettings": root.showHostSettings(action.host, action.page); break
     case "modelSettings": root.showModelSettings(action.host, action.id, action.page); break
