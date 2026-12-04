@@ -140,7 +140,7 @@ FocusScope {
       }
       Button {
         iconText: "\uf013"
-        tooltipText: view.dgx.selfWaiting ? "StartDGX: an update is waiting" : "About StartDGX and its update"
+        tooltipText: !view.dgx.selfWaiting ? "About StartDGX and its update" : view.dgx.selfInfo.behind > 0 ? "StartDGX: an update is waiting" : "StartDGX: a restart is waiting"
         onClicked: view.svc.dispatch({ type: "appSettings" })
         // An update is waiting: a dot on the corner.
         Rectangle {
@@ -193,6 +193,10 @@ FocusScope {
               comfy: view.dgx.comfyui[modelData] || []
               comfyJobs: view.dgx.comfyJob
               needsSetup: !!view.dgx.setupNeeded[modelData]
+              selfInfo: view.dgx.selfInfo
+              selfBusy: view.dgx.selfUpdating || view.dgx.selfChecking
+              selfUpdating: view.dgx.selfUpdating
+              selfFailure: view.dgx.selfFailure && view.dgx.selfFailure.host === modelData ? view.dgx.selfFailure.text : ""
               onSelectRequested: key => view.select(key)
               onActionRequested: action => view.svc.dispatch(action)
               onRevealRequested: item => view.reveal(item)

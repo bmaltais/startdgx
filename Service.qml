@@ -267,6 +267,8 @@ Item {
     case "appSettings": root.showAppSettings(); break
     case "selfCheck": core.checkSelf(false); break
     case "selfUpdate": core.updateSelf(); break
+    case "selfRestart": core.restartSelf(); break
+    case "selfEngine": core.updateSelfFor(action.host); break
     case "hostSettings": root.showHostSettings(action.host, action.page); break
     case "modelSettings": root.showModelSettings(action.host, action.id, action.page); break
     case "recipeSettings": root.showRecipeSettings(action.host, action.recipe, action.page); break
@@ -354,6 +356,8 @@ Item {
   DgxService {
     id: core
     script: root.cli
+    // The same flow as the machine's own Update….
+    onEngineUpdateDue: host => root.dispatch({ type: "install", host: host, replace: false })
   }
 
   // ---- the bar icon's status ---------------------------------------------------------------

@@ -855,16 +855,27 @@ function linkedCount(storage) {
 }
 
 // ---- the plugin's own update (`startdgx self-update --json`) ------------------------------------------------------
-// { managed, why, commit, subject, behind, changes: [subject], dirty, updated, restarting }, or null when it isn't that.
+// { managed, why, commit, subject, behind, changes: [subject], dirty, head, pin, repoPin, restartNeeded, updated,
+// restarting }, or null when it isn't that. `pin` is the engine release the plugin on disk pins, `repoPin` the one its
+// repository's HEAD does. An answer that doesn't say whether a restart is needed is taken to need one.
 function parseSelfUpdate(text) {
   const p = parseJson(text)
   if (!isPlainObject(p) || typeof p.managed !== "boolean" || !Array.isArray(p.changes)) return null
-  return { managed: p.managed, why: String(p.why || ""), commit: String(p.commit || ""), subject: String(p.subject || ""), behind: Number(p.behind) > 0 ? Number(p.behind) : 0,
-           changes: p.changes.map(String), dirty: p.dirty === true, updated: p.updated === true, restarting: p.restarting === true }
+  const behind = Number(p.behind) > 0 ? Number(p.behind) : 0
+  return { managed: p.managed, why: String(p.why || ""), commit: String(p.commit || ""), subject: String(p.subject || ""), behind: behind,
+           changes: p.changes.map(String), dirty: p.dirty === true, head: String(p.head || ""), pin: String(p.pin || ""), repoPin: String(p.repo_pin || ""),
+           restartNeeded: typeof p.restart_needed === "boolean" ? p.restart_needed : behind > 0, updated: p.updated === true, restarting: p.restarting === true }
 }
 
-// Whether an update is waiting: the header's gear says so.
-function selfUpdateWaiting(info) { return !!info && info.managed && info.behind > 0 }
+// The command line of a self-update: `loaded` is the commit the running shell started with ("" when not known).
+function selfCommand(script, flags, loaded) {
+  return [script, "self-update"].concat(flags, ["--json"], loaded ? ["--loaded", loaded] : [])
+}
+
+// Whether an update is waiting, to be pulled or (pulled already) to be loaded by a restart: the header's gear says so.
+function selfUpdateWaiting(info) { return !!info && info.managed && (info.behind > 0 || info.restartNeeded) }
+
+var RESTART_WORDS = "restarts the shell: the bar and this window go for a few seconds"
 
 // The StartDGX window's one page. c: { info (parseSelfUpdate or null), error, checking, updating }.
 function appPages(c) {
@@ -875,14 +886,21 @@ function appPages(c) {
   if (c.error !== "") fields.push({ key: "problem", type: "info", label: "The update", hint: c.error, note: { kind: "bad", text: c.error } })
   if (info && !info.managed) {
     fields.push({ key: "unmanaged", type: "info", label: "Updating", hint: info.why })
+  } else if (info && info.restarting) {
+    fields.push({ key: "restarting", type: "info", label: "Restarting the shell…", hint: "The bar and this window go for a few seconds." })
   } else if (info && info.dirty && info.behind > 0) {
     fields.push({ key: "dirty", type: "info", label: "Update available", hint: info.behind + " newer change" + (info.behind === 1 ? "" : "s") + ", but this folder has local edits, so it won't be touched. Discard or stash them first." })
   } else if (info && info.behind > 0) {
     const more = info.behind > info.changes.length ? " (and " + (info.behind - info.changes.length) + " more)" : ""
-    fields.push({ key: "update", type: "action", label: "Update available", button: c.updating ? "Updating…" : "Update…", disabled: busy,
-      hint: info.behind + " newer change" + (info.behind === 1 ? "" : "s") + ": " + info.changes.join("; ") + more + ". Updating restarts the shell: the bar and this window go for a few seconds." })
+    fields.push({ key: "update", type: "action", label: "Update available", button: c.updating ? "Updating…" : info.restartNeeded ? "Update…" : "Update", disabled: busy,
+      hint: info.behind + " newer change" + (info.behind === 1 ? "" : "s") + ": " + info.changes.join("; ") + more + ". "
+        + (info.restartNeeded ? "Updating " + RESTART_WORDS + "." : "No restart is needed: this window stays open.") })
+  } else if (info && info.restartNeeded) {
+    fields.push({ key: "restart", type: "action", label: "Restart needed", button: c.updating ? "Restarting…" : "Restart", disabled: busy,
+      hint: "StartDGX was updated on disk, but the shell still runs the older version. Loading it " + RESTART_WORDS + "." })
   } else if (info) {
-    fields.push({ key: "check", type: "action", label: "Up to date", button: c.checking ? "Looking…" : "Check again", disabled: busy, hint: "StartDGX is at the latest version of its repository." })
+    fields.push({ key: "check", type: "action", label: "Up to date", button: c.checking ? "Looking…" : "Check again", disabled: busy,
+      hint: info.updated ? "StartDGX was updated. No restart was needed." : "StartDGX is at the latest version of its repository." })
   } else if (!c.error) {
     fields.push({ key: "check", type: "info", label: "Looking for updates", hint: "Asking the plugin's repository…" })
   }
@@ -894,15 +912,58 @@ function appPages(c) {
 function appChange(key) {
   if (key === "update") return { type: "selfUpdate" }
   if (key === "check") return { type: "selfCheck" }
+  if (key === "restart") return { type: "selfRestart" }
   return null
 }
 
-// c: { machine, update (engineUpdate), needsSetup, storage (parseStorage or null), readError, busy (a store change waits),
+// ---- a newer engine that needs the plugin's update first -----------------------------------------------------------
+
+var ENGINE_TAG_RE = /^v(\d+)\.(\d+)\.(\d+)-dgx\.(\d+)$/
+
+// Whether the engine release `a` is newer than `b`; false when either isn't one.
+function engineNewer(a, b) {
+  const x = ENGINE_TAG_RE.exec(String(a || "")), y = ENGINE_TAG_RE.exec(String(b || ""))
+  if (!x || !y) return false
+  for (let i = 1; i <= 4; i++) if (Number(x[i]) !== Number(y[i])) return Number(x[i]) > Number(y[i])
+  return false
+}
+
+// What a machine offers when the plugin's repository pins a newer engine than the machine runs and the installed plugin
+// doesn't pin it yet (the machine's state and its status's `engine_tag`, parseSelfUpdate's answer): { from, to, restart,
+// text, button }, or null. A machine that is away or needs its root setup offers nothing, nor does a copy that can't
+// update itself or has local changes.
+function pluginEngineOffer(hostState, info, needsSetup) {
+  if (needsSetup || isAway(hostState)) return null
+  const status = hostState ? hostState.status : null
+  const from = status && typeof status.engine_tag === "string" ? status.engine_tag : ""
+  if (!info || !info.managed || info.dirty || !(info.behind > 0)) return null
+  if (!engineNewer(info.repoPin, from) || !engineNewer(info.repoPin, info.pin)) return null
+  const restart = info.restartNeeded
+  return { from: from, to: info.repoPin, restart: restart,
+    text: "Engine " + from + "; " + info.repoPin + " is available with a StartDGX update. "
+      + (restart ? "Updating StartDGX " + RESTART_WORDS + ". The engine update is offered after that."
+                 : "This updates StartDGX, then opens the engine update in a terminal."),
+    button: restart ? "Update StartDGX and restart" : "Update StartDGX and engine…" }
+}
+
+// After the self-update of that offer: { engine: whether to start the engine update, message: why not }. The repository may
+// have moved since the look, so the answer decides; a shell that is restarting starts nothing.
+function afterSelfUpdate(info, status) {
+  if (!info) return { engine: false, message: "The answer could not be read" }
+  if (info.restarting) return { engine: false, message: "" }
+  if (!engineNewer(info.pin, status ? status.engine_tag : "")) return { engine: false, message: "StartDGX was updated, and it has no newer engine for this machine." }
+  return { engine: true, message: "" }
+}
+
+// c: { machine, update (engineUpdate), needsSetup, pluginOffer (pluginEngineOffer or null), selfBusy (a look or an update of
+// the plugin runs), selfFailure (why the update for this machine failed), storage (parseStorage or null), readError, busy (a store change waits),
 // fugue (fugueHelperPage's input, or absent: the machine doesn't answer, so there is no Fugue helper page) }
 function hostPages(c) {
   const general = []
   if (c.needsSetup) general.push({ key: "setup", type: "action", label: "Set up this machine", button: "Install…",
     hint: "A model can't be set up here until the machine has its one-time root setup. This runs it in a terminal, where sudo asks for the password; an engine startdgx didn't install is backed up first." })
+  else if (c.pluginOffer) general.push(Object.assign({ key: "pluginEngine", type: "action", label: "Update the engine", button: c.pluginOffer.button,
+    hint: c.pluginOffer.text, disabled: !!c.selfBusy }, c.selfFailure ? { note: { kind: "bad", text: c.selfFailure } } : {}))
   else if (c.update) general.push({ key: "update", type: "action", label: "Update the engine", button: "Update…",
     hint: c.update.text })
   general.push({ key: "logs", type: "action", label: "Logs", button: "Open…", hint: "Open the logs of the model started last, in a terminal." })
@@ -1044,6 +1105,7 @@ function hostChange(host, key, value, storage) {
   case "logs": return { action: { type: "logs", host: host, id: "" } }
   case "update": return { action: { type: "install", host: host, replace: false } }
   case "setup": return { action: { type: "install", host: host, replace: true } }
+  case "pluginEngine": return { action: { type: "selfEngine", host: host } }
   case "uninstall": return { action: { type: "uninstall", host: host } }
   case "forget": return { action: { type: "forget", host: host } }
   case "fugueHelper": return { action: { type: "fugueHelper", host: host, verb: value === true ? "on" : "off" } }

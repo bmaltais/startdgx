@@ -44,7 +44,7 @@ startdgx never touches the Spark until you run step 5, and step 5 shows its plan
    `startdgx share USER@SPARK MODEL`. Other Omarchy desktops on the tailnet then list and pair it as usual.
 
 To undo it all: `startdgx uninstall --dry-run USER@SPARK`, then `startdgx uninstall USER@SPARK` (see Status for the opt-ins).
-Updates: when a newer engine is pinned, the panel offers Update… on the machine (it runs `startdgx install` again).
+Updates: when a newer engine is pinned, the machine's card in the panel offers it (see Upgrade).
 
 ## Upgrade
 
@@ -52,11 +52,15 @@ Two things upgrade separately: the panel on your desktop, and the engine on each
 
 1. **The panel (and the CLI that ships with it), on the Omarchy desktop:** open the panel and press the **gear in its header**
    (it has a dot when an update is waiting). The StartDGX window says what is installed and what is newer, and **Update…**
-   fast-forwards the plugin, checks it and restarts the shell (the bar and the panel go for a few seconds; the shell loads a
-   plugin once, when it starts). The same from a terminal:
+   fast-forwards the plugin and checks it. It restarts the shell only when a file the shell loads changed (the QML,
+   JavaScript, `qmldir`, `manifest.json`, `assets/`; the bar and the panel then go for a few seconds), and the window says
+   which before you press. A change to the CLI alone, such as a new engine pin, needs no restart: the CLI runs afresh each
+   time. (Omarchy's shell reloads plugins when their files change, but StartDGX's service stays loaded through that, so
+   only a restart loads its new code.) The same from a terminal:
    ```
    startdgx self-update --check     # is there something newer? changes nothing
-   startdgx self-update --restart   # update, then restart the shell
+   startdgx self-update --restart   # update, then restart the shell if that is needed
+   startdgx self-update --local --restart --loaded COMMIT   # no fetch: restart if what changed since COMMIT needs it
    ```
    This works for a plugin added with `omarchy plugin add` (a git checkout in `~/.config/omarchy/plugins/`). A plain copy
    or a folder with local edits is refused, and the window says why: remove the plugin and add it again (step 1 of the
@@ -65,9 +69,11 @@ Two things upgrade separately: the panel on your desktop, and the engine on each
    A copy made from a checkout (`scripts/reload`, how this repo's developer runs it) can't update itself: pull the checkout,
    `git submodule update --init scripts/devkit`, run `scripts/reload`, then `scripts/reload --check` ("in sync").
 2. **The engine, on each Spark:** a new panel pins a new engine release (`ENGINE_TAG` in `bin/startdgx`). A machine on an
-   older one shows **Update…** in the panel; it opens a terminal for `startdgx install USER@SPARK`, which needs the
-   Spark's `sudo` password. Update the panel first: the engine offer compares the machine's tag with the installed
-   panel's own pin, so a stale panel hides it.
+   older one shows **Update…** in its settings; it opens a terminal for `startdgx install USER@SPARK`, which needs the
+   Spark's `sudo` password. When the repository pins a newer engine than a machine runs and your panel doesn't yet, the
+   machine's card says so, with one button: **Update StartDGX and engine…** updates the panel and then opens that terminal.
+   If the panel's update needs a restart, the button says **Update StartDGX and restart**, does only that, and the engine
+   update is offered after the restart. Nothing is offered when the panel can't update itself or has local edits.
 
 Your models, recipes and settings stay: an update replaces the engine and the plugin's files, not what you added.
 
@@ -101,7 +107,7 @@ Your models, recipes and settings stay: an update replaces the engine and the pl
   still records what it changed, so an uninstall can undo it. Where the host runs tailscale, the same `sudo` makes the
   user its operator (`tailscale set --operator`), without which `tailscale serve` refuses the engine's shares; the
   manifest records who it was.
-- [x] `startdgx status` adds `engine_update` (`{from, to}`) when the engine startdgx installed on the host is an older release than the pin; the panel then offers Update…, which opens `startdgx install` in a terminal.
+- [x] `startdgx status` adds `engine_update` (`{from, to}`) when the engine startdgx installed on the host is an older release than the pin; the panel then offers Update…, which opens `startdgx install` in a terminal. It also gives the host's `engine_tag`, which the panel compares with the pin in the plugin repository's HEAD.
 - [x] `startdgx variants HOST MODEL [--json]` lists the context sizes a recipe has measured (read from its file on the host) with the memory each needs; `startdgx use HOST MODEL --ctx N` sets a model up (or restarts one that is set up) with one of them. The Context page of a model's settings window uses both.
 - [x] `startdgx recipe validate|add HOST FILE [--json]` sends a user recipe (a `.toml` on this computer, named for its id) over ssh to the engine's `recipe validate` / `recipe add` and prints every error it finds, one per line; `recipe list HOST [--json]` and `recipe remove HOST ID` complete it (the engine refuses a removal while a model uses the recipe). The panel's Add recipe… card uses them; `variants` now also gives each context's `source` (measured, estimated, drafted). `recipe measure HOST ID --ctx N [--yes]` shows the engine's dry run (download size, load) and, with `--yes`, measures a drafted or estimated variant; `recipe confirm HOST ID` accepts estimated numbers; `use --yes` sets up a recipe of yours (the engine requires it). `uninstall` keeps your recipes unless `--delete-recipes`. Needs the engine release that has `recipe` and `measure` (startdgx#20, #21).
 - [x] `startdgx hf search QUERY [--json]` lists the top 50 `mlx` repos on Hugging Face for QUERY whose `config.json` is MLX affine 4-bit of a family in `known-families.json` and that are not gated, with parameters, weights size, license and base model, and a label on an abliterated or uncensored derivative (`--json`: `[{repo, params, size_bytes, license, base_model, label}]`). It runs on this computer and reaches no host; answers are cached for an hour per query. It never says a model fits (docs/adr/0001). The panel's Find on Hugging Face card uses it.

@@ -101,26 +101,72 @@ Item {
   property var draftWarnings: []
 
   // The plugin's own update (`startdgx self-update`, on this computer): what the last look said (Model.parseSelfUpdate), why it failed, and a look or
-  // an update running. An update asks the CLI to restart the shell after it, so a successful one ends this window with it.
+  // an update running. It restarts the shell only when the new files need it, which ends this window; this service outlives
+  // the shell's hot reload (keepLoaded), so it goes on running what it started with, `selfLoaded`.
   property var selfInfo: null
   property string selfError: ""
   property double selfCheckedMs: 0
   property bool selfUpdating: false
+  property string selfLoaded: ""
+  // The machine whose row asked for the running update, and whether its engine update follows; and why the last such failed.
+  property string selfHost: ""
+  property bool selfThenEngine: false
+  property var selfFailure: null       // { host, text }
   readonly property bool selfChecking: selfQuery.busy
   readonly property bool selfWaiting: Model.selfUpdateWaiting(service.selfInfo)
+  // The machine's engine update is next: the plugin was updated for it, with no restart.
+  signal engineUpdateDue(string host)
   // A look, unless one is running, an update runs, or `soon` (the header's: when the manager opens) and one was made in the last ten minutes.
   function checkSelf(soon) {
     if (service.selfUpdating || selfQuery.busy) return
     if (soon && Date.now() - service.selfCheckedMs < 600000) return
     service.selfError = ""
-    selfQuery.ask("self", [service.script, "self-update", "--check", "--json"])
+    service.selfFailure = null
+    selfQuery.ask("self", Model.selfCommand(service.script, ["--check"], service.selfLoaded))
   }
-  function updateSelf() {
+  function runSelfUpdate(flags, host, thenEngine) {
     if (service.selfUpdating || selfQuery.busy) return
     service.selfError = ""
+    service.selfFailure = null
     service.selfUpdating = true
-    selfProc.command = [service.script, "self-update", "--restart", "--json"]
+    service.selfHost = host
+    service.selfThenEngine = thenEngine
+    selfProc.command = Model.selfCommand(service.script, flags, service.selfLoaded)
     selfProc.running = true
+  }
+  // The StartDGX window's Update: the CLI restarts if what it fetched needs it. Its Restart, for what was pulled before,
+  // fetches nothing.
+  function updateSelf() { service.runSelfUpdate(["--restart"], "", false) }
+  function restartSelf() { service.runSelfUpdate(["--local", "--restart"], "", false) }
+  function pluginEngineOffer(host) {
+    return Model.pluginEngineOffer(service.hostState[host] || null, service.selfInfo, !!service.setupNeeded[host])
+  }
+  // A machine's offer of an engine the plugin doesn't pin yet. The look it came from may be old, so the CLI decides about
+  // the restart; the engine update follows only where the offer said it would and the shell isn't restarting.
+  function updateSelfFor(host) {
+    const offer = service.pluginEngineOffer(host)
+    if (offer) service.runSelfUpdate(["--restart"], host, !offer.restart)
+  }
+  function selfUpdated(code, out, err) {
+    service.selfUpdating = false
+    const host = service.selfHost
+    const d = code === 0 ? Model.parseSelfUpdate(out) : null
+    if (!d) {
+      service.selfError = code === 0 ? "The answer could not be read" : Model.errorLine(err, "The update did not run")
+      if (host !== "") {
+        service.selfFailure = { host: host, text: "StartDGX didn't update: " + service.selfError }
+        service.error = service.selfFailure.text
+      }
+      return
+    }
+    service.selfInfo = d
+    service.selfCheckedMs = Date.now()
+    if (d.restarting) { service.notice = "Updated to " + d.commit + ". Restarting the shell…"; return }
+    service.refreshAll()
+    if (!service.selfThenEngine || !service.hosts[host]) return
+    const next = Model.afterSelfUpdate(d, (service.hostState[host] || {}).status || null)
+    if (next.engine) service.engineUpdateDue(host)
+    else service.error = next.message
   }
 
   // TensorFold's list in the model picker (`tensorfold list --json`, also from this computer): Model.parseTfList's answer, why it failed.
@@ -769,7 +815,10 @@ Item {
     service.comfyJob = comfyJob
   }
 
-  Component.onCompleted: service.refreshHosts()
+  Component.onCompleted: {
+    selfLoadedProc.running = true
+    service.refreshHosts()
+  }
 
   // Machines are added and forgotten in terminals too (install, uninstall), so the list is read again now and then.
   Timer {
@@ -1095,13 +1144,17 @@ Item {
     id: selfProc
     stdout: StdioCollector { id: selfOut; waitForEnd: true }
     stderr: StdioCollector { id: selfErr; waitForEnd: true }
+    onExited: function (code) { service.selfUpdated(code, selfOut.text, selfErr.text) }
+  }
+
+  // The commit the plugin's folder is at as the shell loads it, before anything can move it.
+  Process {
+    id: selfLoadedProc
+    command: Model.selfCommand(service.script, ["--local"], "")
+    stdout: StdioCollector { id: selfLoadedOut; waitForEnd: true }
     onExited: function (code) {
-      service.selfUpdating = false
-      const d = code === 0 ? Model.parseSelfUpdate(selfOut.text) : null
-      if (!d) { service.selfError = code === 0 ? "The answer could not be read" : Model.errorLine(selfErr.text, "The update did not run"); return }
-      service.selfInfo = d
-      service.selfCheckedMs = Date.now()
-      if (d.restarting) service.notice = "Updated to " + d.commit + ". Restarting the shell…"
+      const d = code === 0 ? Model.parseSelfUpdate(selfLoadedOut.text) : null
+      if (d) service.selfLoaded = d.head
     }
   }
 
