@@ -1054,21 +1054,22 @@ printf '#!/usr/bin/env bash\nexit 1\n' >"$fork/tests/engine-test.sh"; g commit -
 "$rel" v0.6.3-dgx.2 "$fork" >/dev/null 2>&1; ok $((!$?)) "release-engine refuses when the engine tests fail"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$fork/tests/engine-test.sh"; g commit -qam passing
 other=$tmp/other; git clone -q "$tmp/origin.git" "$other" 2>/dev/null
-git -C "$other" -c user.name=t -c user.email=t@t commit -q --allow-empty -m upstream; git -C "$other" push -q origin HEAD:master
-"$rel" v0.6.3-dgx.2 "$fork" >/dev/null 2>&1; ok $((!$?)) "release-engine fetches origin, and refuses when its master is not merged"
-g merge -q origin/master -m merge
-out=$("$rel" v0.6.3-dgx.2 "$fork" 2>&1); ok $? "release-engine accepts a merged, clean, passing fork"
-g rev-parse -q --verify refs/tags/v0.6.3-dgx.2 >/dev/null; ok $? "release-engine creates the tag"
-echo "$out" | grep -q 'git push fork v0.6.3-dgx.2'; ok $? "release-engine prints the push command"
-echo "$out" | grep -q "$(g rev-parse 'v0.6.3-dgx.2^{commit}')"; ok $? "release-engine prints the tag's commit"
+up() { git -C "$other" -c user.name=t -c user.email=t@t "$@"; }
+up commit -q --allow-empty -m upstream; up tag v0.6.4; up push -q origin HEAD:master v0.6.4
+"$rel" v0.6.4-dgx.1 "$fork" >/dev/null 2>&1; ok $((!$?)) "release-engine fetches origin, and refuses when its newest release is not merged"
+up commit -q --allow-empty -m unreleased; up push -q origin HEAD:master
+g fetch -q --tags origin; g merge -q v0.6.4 -m merge
+out=$("$rel" v0.6.4-dgx.1 "$fork" 2>&1); ok $? "release-engine accepts a fork with the newest release merged, though master moved past it"
+g rev-parse -q --verify refs/tags/v0.6.4-dgx.1 >/dev/null; ok $? "release-engine creates the tag"
+echo "$out" | grep -q 'git push fork v0.6.4-dgx.1'; ok $? "release-engine prints the push command"
+echo "$out" | grep -q "$(g rev-parse 'v0.6.4-dgx.1^{commit}')"; ok $? "release-engine prints the tag's commit"
 git -C "$tmp/fork-remote.git" tag | grep -q .; ok $((!$?)) "release-engine never pushes to fork"
 git -C "$tmp/origin.git" tag | grep -q -- '-dgx'; ok $((!$?)) "release-engine never pushes to origin"
 # The tag names the upstream release it contains (v0.6.3-dgx.3 once held v0.6.4 and was cut anyway)
-git -C "$other" -c user.name=t -c user.email=t@t tag v0.6.4 && git -C "$other" push -q origin v0.6.4
 out=$("$rel" v0.6.3-dgx.3 "$fork" 2>&1); ok $((!$?)) "release-engine refuses a tag that names an older upstream release than HEAD contains"
 echo "$out" | grep -q 'tag it v0.6.4-dgx.N'; ok $? "release-engine says which release to name the tag for"
 g rev-parse -q --verify refs/tags/v0.6.3-dgx.3 >/dev/null; ok $((!$?)) "release-engine creates no tag when it refuses"
-"$rel" v0.6.4-dgx.1 "$fork" >/dev/null 2>&1; ok $? "release-engine accepts the tag named for the upstream release HEAD contains"
+"$rel" v0.6.4-dgx.2 "$fork" >/dev/null 2>&1; ok $? "release-engine accepts the tag named for the upstream release HEAD contains"
 
 # self-update: the plugin's own folder, a git checkout of a repository (here a local one). Omarchy's validator and its shell restart are stubs.
 cat >"$tmp/bin/omarchy-plugin-validate" <<'F'
