@@ -6,7 +6,9 @@ startdgx pins the engine (`ENGINE_REPO`, `ENGINE_TAG` in `bin/startdgx`) to a ta
 
 - Keep the DGX OS support (PR #15) and the remote-machines changes as separate commits, so each can be dropped or sent upstream on its own.
 - Merge omacom `master` (remote `origin`) into the branch; don't rebase.
-- After each merge, re-test the host install on a DGX Spark.
+- After each merge, run `tests/engine-test.sh` and `./omarchy-local-ai validate .`.
+  Never test the engine by invoking it against a real machine from an agent
+  session; the owner verifies Update on the Spark after the pin lands.
 
 ## Releasing
 

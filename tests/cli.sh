@@ -1506,7 +1506,7 @@ hj 'r["daguoagi/Huihui-Qwen3.8-27B-abliterated-MLX-4bit"]["label"] == "abliterat
 ok $? "a derivative is labelled abliterated and shows its base model"
 hj 'r["someone/Gemma-4-31B-uncensored-MLX-4bit"]["label"] == "uncensored" and r["someone/Gemma-4-31B-uncensored-MLX-4bit"]["base_model"] is None and r["someone/Gemma-4-31B-uncensored-MLX-4bit"]["license"] is None' qwen
 ok $? "an uncensored repo is labelled so, and a missing base model or license is null"
-badhf=$tmp/hf-bad; cp -r "$here/demo/hf" "$badhf"
+badhf=$tmp/hf-bad; cp -R "$here/demo/hf" "$badhf"
 python3 - "$badhf" <<'F'
 import json, os, shutil, sys
 root = sys.argv[1]
@@ -1699,7 +1699,7 @@ dd '"license" in d and d["warnings"] and "other" in d["warnings"][0]' LiquidAI/L
 ok $? "a restrictive license warns and still writes the draft"
 dd 'd["license"] == "unknown" and d["warnings"] and "unknown" in d["warnings"][0]' someone/Gemma-4-31B-uncensored-MLX-4bit --id gemma-a
 ok $? "an unknown license is written as unknown and warns"
-lichf=$tmp/hf-lic; cp -r "$here/demo/hf" "$lichf"
+lichf=$tmp/hf-lic; cp -R "$here/demo/hf" "$lichf"
 for lic in 'x"
 name = "evil' 'apache-2.0 plus a very long explanation that is not a license identifier at all, which a card can hold' '🙂-license' 'Apache-2.0'; do
   python3 - "$lichf/api/models/TensorFold/Qwen3.8-27B-MLX-4bit.json" "$lic" <<'F'
@@ -1759,7 +1759,7 @@ dtf '[r["id"] for r in d["recipes"]] == ["lfm2.5-24b-a2b", "qwen3.6-35b-a3b", "o
 ok $? "tensorfold list: the entries with a Spark deployment, in order (a Mac-only entry is left out)"
 dtf '{r["id"]: r["draftable"] for r in d["recipes"]} == {"lfm2.5-24b-a2b": True, "qwen3.6-35b-a3b": True, "odd-link": False, "mia-27b": False, "too-new": False, "exl3-model": False} and d["recipes"][2]["repo"] is None' list --json
 ok $? "an MLX 4-bit or NVFP4 entry with a pinned Hugging Face commit can be drafted (an MTP drafter is left out), and the others can't"
-dtf '[r["reason"] for r in d["recipes"][2:]] == ["no pinned Hugging Face checkpoint", "needs Mia Lab'"'"'s own TensorFold image, which the engine doesn'"'"'t run", "needs TensorFold 9.0.0; the engine runs 1.3.8", "EXL3 4-bit doesn'"'"'t run on the engine'"'"'s TensorFold 1.3.8"]' list --json
+dtf '[r["reason"] for r in d["recipes"][2:]] == ["no pinned Hugging Face checkpoint", "needs Mia Lab'"'"'s own TensorFold image, which the engine doesn'"'"'t run", "needs TensorFold 9.0.0; the engine runs 1.4.2", "EXL3 4-bit doesn'"'"'t run on the engine'"'"'s TensorFold 1.4.2"]' list --json
 ok $? "each says why: no checkpoint, an image of its maker's own, a newer TensorFold, a format the engine's TensorFold doesn't serve"
 dtf 'd["recipes"][0]["estimate_gb"] == 24 and d["recipes"][2]["estimate_gb"] is None' list --json
 ok $? "the catalog's estimate is carried as an estimate, and a missing one stays missing"
